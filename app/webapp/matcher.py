@@ -5,8 +5,14 @@ import tempfile
 from pathlib import Path
 
 
-def run_embed_match(resume_path: str, jobs_glob: str = "../scraper/jobs/*.md") -> list[dict]:
-    resume_matcher_dir = Path(__file__).parent.parent.parent / "resume-matcher"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+# Absolute so it still resolves when resume-matcher/ is a symlink (cwd's ".." would
+# otherwise follow the symlink target's parent, not this repo).
+DEFAULT_JOBS_GLOB = str(_REPO_ROOT / "scraper" / "jobs" / "*.md")
+
+
+def run_embed_match(resume_path: str, jobs_glob: str = DEFAULT_JOBS_GLOB) -> list[dict]:
+    resume_matcher_dir = _REPO_ROOT / "resume-matcher"
 
     temp_fd, temp_path = tempfile.mkstemp(suffix=".jsonl", text=True)
     os.close(temp_fd)
