@@ -4,7 +4,9 @@ import sys
 from datetime import date
 from pathlib import Path
 
+import jobstore
 import markdown
+from jobstore import files
 
 _RESUME_MATCHER_DIR = Path(__file__).resolve().parents[2] / "resume-matcher"
 sys.path.insert(0, str(_RESUME_MATCHER_DIR))
@@ -15,7 +17,7 @@ STALE_VISIBLE_DAYS = 2
 
 def read_stale_since(path: str | Path) -> date | None:
     try:
-        text = Path(path).read_text()
+        text = jobstore.path(path).read_text()
     except OSError:
         return None
 
@@ -35,7 +37,7 @@ def read_stale_since(path: str | Path) -> date | None:
 
 
 def parse_job_file(path: str | Path) -> dict:
-    result = build_report.parse_job(Path(path))
+    result = build_report.parse_job(jobstore.path(path))
     result["stale_since"] = read_stale_since(path)
     return result
 
@@ -57,6 +59,25 @@ def job_stale_state(job_file: str | Path, today: date | None = None) -> tuple[st
     except (OSError, ValueError):
         return ('live', None)
     return (stale_state(stale_since, today), stale_since)
+
+
+def stale_checker():
+    """job_stale_state, answered for database listings from a single query."""
+    if not jobstore.is_remote():
+        return job_stale_state
+    dates = files.stale_dates("jobs")
+
+    def check(job_file, today: date | None = None):
+        if not str(job_file).startswith("db://jobs/"):
+            return job_stale_state(job_file, today)
+        value = dates.get(jobstore.path(str(job_file)).name)
+        try:
+            since = date.fromisoformat(value) if value else None
+        except ValueError:
+            since = None
+        return (stale_state(since, today), since)
+
+    return check
 
 
 def site_name_for(job_file: str) -> str:
@@ -83,7 +104,7 @@ def render_description_html(markdown_text: str) -> str:
 
 
 def get_job_description(job_file: str | Path) -> str:
-    text = Path(job_file).read_text()
+    text = jobstore.path(job_file).read_text()
     lines = text.split('\n')
 
     description_start = None
@@ -108,6 +129,9 @@ def get_job_description(job_file: str | Path) -> str:
 
 
 def screenshot_path_for(job_file: str | Path) -> Path | None:
+    if str(job_file).startswith("db://"):
+        shot = jobstore.path(f"db://screenshots/{jobstore.path(str(job_file)).stem}.png")
+        return shot if shot.is_file() else None
     job = Path(job_file).resolve()
     screenshots_dir = (job.parent.parent / "screenshots").resolve()
     candidate = (screenshots_dir / f"{job.stem}.png").resolve()

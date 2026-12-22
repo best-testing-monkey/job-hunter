@@ -1,5 +1,7 @@
 import threading
 from datetime import datetime, timezone
+import jobstore
+from jobstore import files
 from flask import Blueprint, jsonify, send_file, render_template, g, current_app, request, redirect, url_for, abort
 from webapp import db, matcher, jobs, travel
 
@@ -16,7 +18,9 @@ def get_db():
 @bp.teardown_app_request
 def close_db(error):
     db_conn = g.pop("db", None)
-    if db_conn is not None:
+    if isinstance(db_conn, jobstore.Database):
+        jobstore.release()
+    elif db_conn is not None:
         db_conn.close()
 
 
@@ -36,10 +40,11 @@ def resume_list():
     travel_filter = request.args.get("travel_filter", "1") != "0"
     resumes = db.list_resumes(conn)
     resume_match_data = {}
+    state_of = jobs.stale_checker()
     for resume in resumes:
         live = [
             m for m in db.get_matches(conn, resume["id"])
-            if jobs.job_stale_state(m["job_file"])[0] == "live"
+            if state_of(m["job_file"])[0] == "live"
         ]
         rows, _, _ = travel.apply_travel(resume, live, travel_filter)
         resume_match_data[resume["id"]] = [
@@ -67,8 +72,9 @@ def resume_detail(resume_id):
 def _render_detail(conn, resume, travel_filter, status=200, **extra):
     live_matches = []
     stale_matches = []
+    state_of = jobs.stale_checker()
     for m in db.get_matches(conn, resume["id"]):
-        state, since = jobs.job_stale_state(m["job_file"])
+        state, since = state_of(m["job_file"])
         if state == "live":
             live_matches.append(m)
         elif state == "stale":
@@ -133,6 +139,8 @@ def _run_rematch(resume_id: int, resume_file_path: str, db_path: str) -> None:
     conn = db.get_connection(db_path)
     try:
         results = matcher.run_embed_match(resume_file_path)
+        if jobstore.is_remote():
+            files.prefetch("jobs")  # one bulk read instead of one per match
         for result in results:
             job_file = result["job_file"]
             score = result["score"]
@@ -156,7 +164,11 @@ def _run_rematch(resume_id: int, resume_file_path: str, db_path: str) -> None:
         with _ACTIVE_LOCK:
             _ACTIVE_REMATCHES.discard(resume_id)
         db.set_rematch_running(conn, resume_id, False)
-        conn.close()
+        if isinstance(conn, jobstore.Database):
+            files.forget()
+            jobstore.release()
+        else:
+            conn.close()
 
 
 @bp.route("/resumes/<int:resume_id>/rematch", methods=["POST"])
@@ -291,6 +303,8 @@ def job_screenshot(match_id):
     path = jobs.screenshot_path_for(match["job_file"])
     if path is None:
         abort(404)
+    if isinstance(path, jobstore.DbPath):
+        return send_file(path.open("rb"), mimetype="image/png")
     return send_file(path, mimetype="image/png")
 
 

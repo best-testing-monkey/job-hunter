@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import jobstore
+
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 # Absolute so it still resolves when resume-matcher/ is a symlink (cwd's ".." would
@@ -11,7 +13,12 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_JOBS_GLOB = str(_REPO_ROOT / "scraper" / "jobs" / "*.md")
 
 
-def run_embed_match(resume_path: str, jobs_glob: str = DEFAULT_JOBS_GLOB) -> list[dict]:
+REMOTE_JOBS_GLOB = "db://jobs/*.md"
+
+
+def run_embed_match(resume_path: str, jobs_glob: str | None = None) -> list[dict]:
+    if jobs_glob is None:
+        jobs_glob = REMOTE_JOBS_GLOB if jobstore.is_remote() else DEFAULT_JOBS_GLOB
     resume_matcher_dir = _REPO_ROOT / "resume-matcher"
 
     temp_fd, temp_path = tempfile.mkstemp(suffix=".jsonl", text=True)

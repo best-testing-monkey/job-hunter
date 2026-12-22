@@ -13,6 +13,8 @@
 #                                    --skip-checks  start without checking
 # Env: PORT (default 5000), JOB_SCRAPER_REPO / RESUME_MATCHER_REPO (clone URLs),
 #      MATCHER_VENV (default ~/.venvs/resume-matcher; the app hardcodes this path).
+#      JOBHUNTER_DATABASE_URL (+ _TOKEN): use a remote Postgres / libSQL database
+#      instead of local files. These may also go in ./.env (git-ignored).
 #
 # Layout it expects (and can create):
 #   job-hunter/scraper         -> a job-scraper checkout   (symlink or real dir)
@@ -27,9 +29,10 @@ URL="http://127.0.0.1:$PORT"
 MATCHER_VENV="${MATCHER_VENV:-$HOME/.venvs/resume-matcher}"
 SCRAPER_REPO="${JOB_SCRAPER_REPO:-https://github.com/best-testing-monkey/job-scraper.git}"
 MATCHER_REPO="${RESUME_MATCHER_REPO:-https://github.com/best-testing-monkey/resume-matcher.git}"
-DB="$ROOT/app/instance/matches.db"
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$RUN"
+# Optional remote database (JOBHUNTER_DATABASE_URL, JOBHUNTER_DATABASE_TOKEN).
+if [[ -f "$ROOT/.env" ]]; then set -a; . "$ROOT/.env"; set +a; fi
 
 YES=0; SKIP=0; MODE=""
 for a in "$@"; do
@@ -37,8 +40,8 @@ for a in "$@"; do
     -y|--yes) YES=1 ;;
     --skip-checks) SKIP=1 ;;
     --stop|--status|--scrape|--rematch|--check|--fix) MODE="$a" ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
-    *) echo "unknown option: $a"; sed -n '2,19p' "$0"; exit 2 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    *) echo "unknown option: $a"; sed -n '2,21p' "$0"; exit 2 ;;
   esac
 done
 
@@ -108,7 +111,15 @@ with sync_playwright() as p:
     b = p.chromium.launch(); b.close()'); }
 fix_chromium() { (cd "$ROOT/scraper" && uv run playwright install chromium && { sudo -n true 2>/dev/null || [[ -t 0 ]]; } && sudo env "PATH=$PATH" uv run playwright install-deps chromium); }
 
-chk_jobs()  { compgen -G "$ROOT/scraper/jobs/*.md" >/dev/null; }
+# admin CMD: run a web app housekeeping command against the configured database
+admin() { (cd "$ROOT/app" && uv run -q python -m webapp.admin "$1"); }
+
+chk_jobs()  {
+  if [[ -n "${JOBHUNTER_DATABASE_URL:-}" ]]; then [[ "$(admin job-count)" -gt 0 ]]
+  else compgen -G "$ROOT/scraper/jobs/*.md" >/dev/null; fi
+}
+chk_jobstore() { "$MATCHER_VENV/bin/python" -c 'import jobstore, psycopg'; }
+fix_jobstore() { "$MATCHER_VENV/bin/python" -m pip install -q -e "$ROOT/scraper/jobstore[postgres]"; }
 fix_jobs()  { (cd "$ROOT/scraper" && uv run python -m job_scraper scrape --site working_nomads --no-screenshots); }
 
 chk_port() {  # free, or already ours
@@ -151,6 +162,9 @@ run_checks() {  # run_checks full|quick
   if [[ $full -eq 1 ]] && chk_venv && chk_matcher; then
     ensure "matcher imports (torch, transformers, job_matcher)" 1 chk_ml "pip install torch transformers accelerate into the venv (large download)" fix_ml
   fi
+  if [[ -n "${JOBHUNTER_DATABASE_URL:-}" ]] && chk_venv && chk_scraper; then
+    ensure "jobstore in matcher venv (remote database)" 1 chk_jobstore "pip install scraper/jobstore into the venv" fix_jobstore
+  fi
   ensure "port $PORT free" 1 chk_port "" ""
   if [[ $full -eq 1 ]]; then
     echo "Optional:"
@@ -165,12 +179,7 @@ run_checks() {  # run_checks full|quick
 }
 
 # ---------------------------------------------------------------- run control
-resume_ids() {
-  python3 -I -c "
-import sqlite3,sys
-try: print(*[r[0] for r in sqlite3.connect(sys.argv[1]).execute('select id from resumes')])
-except Exception: pass" "$DB"
-}
+resume_ids() { admin resume-ids 2>/dev/null || true; }
 # alive PIDFILE PATTERN: the pid exists AND its command line contains PATTERN (a recycled pid
 # belonging to some other program does not count). A pidfile that fails this is stale: removed.
 alive() {
@@ -193,7 +202,7 @@ status() {
   x="$(strays "$WEB_PAT" "$RUN/flask.pid")"; [[ -n "$x" ]] && echo "        ${Y}other flask process(es) not started by this script: $x${N}"
   if alive "$RUN/scrape.pid" "$SCRAPE_PAT"; then echo "scrape: running (pid $(cat "$RUN/scrape.pid"))"; else echo "scrape: not running"; fi
   x="$(strays "$SCRAPE_PAT" "$RUN/scrape.pid")"; [[ -n "$x" ]] && echo "        ${Y}other scrape process(es) not started by this script: $x${N}"
-  echo "jobs:   $(ls "$ROOT/scraper/jobs" 2>/dev/null | wc -l) markdown files"
+  echo "jobs:   $(admin job-count 2>/dev/null) listings"
   if curl -sf -m 2 "$URL/health" >/dev/null; then
     for id in $(resume_ids); do echo "resume $id rematch: $(curl -s -m 2 "$URL/resumes/$id/rematch-status")"; done
   fi
@@ -213,13 +222,12 @@ launch() {
 stop_group() { kill -- "-$(cat "$1")" 2>/dev/null || kill "$(cat "$1")"; rm -f "$1"; }
 
 # No server is running at this point, so any rematch still marked "running" was killed with it.
-clear_stale_rematch_flags() {
-  python3 -I -c "
-import sqlite3,sys
-try:
-    c=sqlite3.connect(sys.argv[1]); n=c.execute('update resumes set rematch_running=0 where rematch_running=1').rowcount; c.commit()
-    if n: print(f'cleared stale rematch flag on {n} resume(s) (left over from a killed server)')
-except Exception: pass" "$DB"
+clear_stale_rematch_flags() { admin clear-stale-flags 2>/dev/null || true; }
+
+# Remote database only: upload local scraper data once (later runs do nothing).
+import_scraper_data() {
+  [[ -n "${JOBHUNTER_DATABASE_URL:-}" ]] || return 0
+  (cd "$ROOT/scraper" && uv run -q python -m job_scraper import-local)
 }
 
 start_web() {
@@ -228,7 +236,7 @@ start_web() {
   if [[ -n "$x" ]]; then echo "another flask app is already running (pid $x), not started by this script; stop it first"; return 1; fi
   clear_stale_rematch_flags
   launch "$RUN/flask.pid" "$RUN/flask.log" "$ROOT/app" uv run flask --app webapp run --port "$PORT"
-  for _ in $(seq 1 30); do curl -sf -m 1 "$URL/health" >/dev/null && { echo "web up: $URL"; return 0; }; sleep 1; done
+  for _ in $(seq 1 "${START_TIMEOUT:-30}"); do curl -sf -m 1 "$URL/health" >/dev/null && { echo "web up: $URL"; return 0; }; sleep 1; done
   echo "web did not come up; see $RUN/flask.log"; return 1
 }
 
@@ -259,6 +267,7 @@ case "$MODE" in
 esac
 
 if [[ $SKIP -eq 0 ]]; then run_checks quick || { echo "Fix the above (./start.sh --fix offers to), or use --skip-checks."; exit 1; }; fi
+import_scraper_data || { echo "could not import local scraper data into the remote database"; exit 1; }
 start_web || exit 1
 case "$MODE" in
   --scrape)  start_scrape || exit 1 ;;

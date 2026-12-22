@@ -23,3 +23,6 @@ __pycache__/
 
 # Launcher runtime state (pids, logs)
 /run/
+
+# Remote database settings (may hold credentials)
+/.env

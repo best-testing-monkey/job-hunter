@@ -1,7 +1,8 @@
 # job-hunter
 
 A personal tool for matching resumes against scraped job postings and
-tracking results over time.
+tracking results over time. Storage is local by default; a
+[remote database](#remote-database-optional) is optional.
 
 ## Layout
 
@@ -16,19 +17,21 @@ submodules of this repo yet (see `docs/DESIGN_DOC.md`'s Problem section):
   (heavy ML dependencies: torch, transformers, llama-cpp-python — see
   `resume-matcher/README.md` for how that venv was set up).
 - `app/` — this project's own code: a Flask app that reads job postings from
-  `scraper/jobs/`, shells out to `resume-matcher/job_matcher.py` (via its
-  dedicated venv) to compute matches, and persists results in SQLite so they
+  `scraper/jobs/` (or the remote database), shells out to `resume-matcher/job_matcher.py` (via its
+  dedicated venv) to compute matches, and persists results in SQLite (or the remote database) so they
   survive across runs instead of one-off report files.
 
-`app/` has its **own** lightweight `uv`-managed venv (Flask only — no ML
-dependencies). It never imports torch/transformers directly; it calls
-`resume-matcher`'s venv as a subprocess. See `docs/DESIGN_DOC.md` for the
-full architecture.
+`app/` has its **own** lightweight `uv`-managed venv (Flask, Markdown and the
+`jobstore` storage package from `scraper/jobstore/` — no ML dependencies).
+It never imports torch/transformers directly; it calls `resume-matcher`'s venv
+as a subprocess. See `docs/DESIGN_DOC.md` for the full architecture.
 
 ## Prerequisites
 
-1. `scraper/jobs/*.md` must already exist — run a scrape first if it
-   doesn't (see `scraper/README.md`).
+1. `scraper/` must be a job-scraper checkout that contains `jobstore/`; `uv sync`
+   in `app/` fails without it. Update both repositories together.
+   `scraper/jobs/*.md` (or listings in the remote database) must already
+   exist — run a scrape first if not (see `scraper/README.md`).
 2. `resume-matcher`'s dedicated venv must exist at `~/.venvs/resume-matcher`
    with its dependencies installed (see `resume-matcher/README.md`'s
    Requirements section — GPU or CPU install, both work). `app/` calls this
@@ -62,8 +65,7 @@ uv run flask --app webapp run    # http://127.0.0.1:5000
 
 Then, in the browser:
 
-1. Go to `/` and register a resume (a name + the path to an existing resume
-   markdown file, e.g. `../resume-matcher/resumes/cv_1000.md`).
+1. Go to `/` and register a resume (a name + the resume text in markdown).
 2. Open the resume's page and click **Rematch**. This runs in the
    background (via `resume-matcher`'s venv) — reload the page after it
    finishes (a full run against ~1000 postings takes a few minutes cold, or
@@ -76,8 +78,35 @@ cd app
 uv run pytest tests/ -q
 ```
 
+The remote-database tests use SQLite, and also real servers when
+`TEST_POSTGRES_URL` / `TEST_LIBSQL_URL` are set. **Those databases are wiped.**
+
 ## Project docs
 
 - `docs/DESIGN_DOC.md` — architecture, data model, visual design tokens.
 - `docs/todo.md` / `docs/tickets/` — the story breakdown this first slice
   was built from (`/breakdown` + `/run-stories`).
+
+## Remote database (optional)
+
+Without configuration the app uses local files, as above. To share listings,
+resumes, matches, screenshots and embeddings between machines, put the
+following in `.env` next to `start.sh` (git-ignored; `chmod 600` it):
+
+```bash
+JOBHUNTER_DATABASE_URL=postgresql://user:password@host/dbname
+# or libsql://name-org.turso.io together with:
+# JOBHUNTER_DATABASE_TOKEN=...
+```
+
+Then run `./start.sh --fix` once, which installs `jobstore` into the matcher
+venv. `start.sh` reads `.env`; when running `flask` or the scraper by hand,
+export the variables yourself.
+
+On first start the local data of this machine is uploaded (scraper data, then
+resumes and matches; cached embeddings on the first rematch). Nothing local is
+changed or deleted. Importing from a second machine merges: newer files and
+rows win, and a match status you set is kept. After the import, changes made to
+the local files are not picked up again.
+
+Run only one rematch per resume at a time across machines.

@@ -1,9 +1,20 @@
+import socket
 import sqlite3
+import uuid
 from datetime import datetime, timezone
-from pathlib import Path
+
+import jobstore
+
+_SQLITE_TYPES = jobstore.Database.types
+_initialised: set[str] = set()
 
 
 def get_connection(db_path: str) -> sqlite3.Connection:
+    """A sqlite3 connection for a file path, or for a database URL the shared
+    jobstore connection, which offers the same execute() and row access."""
+    if "://" in db_path:
+        jobstore.configure(db_path)
+        return jobstore.shared()
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     # A rematch writes from a background thread while the request thread (or
@@ -15,20 +26,24 @@ def get_connection(db_path: str) -> sqlite3.Connection:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
+    remote = isinstance(conn, jobstore.Database)
+    if remote and jobstore.database_url() in _initialised:
+        return  # every statement is a network round trip: once per process
+    types = conn.types if remote else _SQLITE_TYPES
     conn.execute("""
         CREATE TABLE IF NOT EXISTS resumes (
-            id INTEGER PRIMARY KEY,
+            id {pk},
             name TEXT NOT NULL,
             file_path TEXT NOT NULL UNIQUE,
             created_at TEXT NOT NULL,
             content TEXT,
             rematch_running INTEGER NOT NULL DEFAULT 0
         )
-    """)
+    """.format(**types))
     conn.execute("""
         CREATE TABLE IF NOT EXISTS matches (
-            id INTEGER PRIMARY KEY,
-            resume_id INTEGER NOT NULL REFERENCES resumes(id),
+            id {pk},
+            resume_id {bigint} NOT NULL REFERENCES resumes(id),
             job_file TEXT NOT NULL,
             title TEXT NOT NULL,
             site TEXT NOT NULL,
@@ -41,16 +56,22 @@ def init_db(conn: sqlite3.Connection) -> None:
             job_posted TEXT,
             UNIQUE(resume_id, job_file)
         )
-    """)
-    existing = {row["name"] for row in conn.execute("PRAGMA table_info(resumes)")}
+    """.format(**types))
+    if remote:
+        existing = conn.columns("resumes")
+    else:
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(resumes)")}
     for column, ddl in (
         ("home_city", "home_city TEXT"),
         ("max_travel_minutes", "max_travel_minutes INTEGER"),
         ("travel_mode", "travel_mode TEXT DEFAULT 'car'"),
+        ("rematch_host", "rematch_host TEXT"),
     ):
         if column not in existing:
             conn.execute(f"ALTER TABLE resumes ADD COLUMN {ddl}")
     conn.commit()
+    if remote:
+        _initialised.add(jobstore.database_url())
 
 
 def get_travel_settings(conn: sqlite3.Connection, resume_id: int) -> dict | None:
@@ -162,16 +183,19 @@ def create_resume(
     content: str,
 ) -> int:
     created_at = datetime.now(timezone.utc).isoformat()
-    cursor = conn.execute(
-        "INSERT INTO resumes (name, file_path, created_at, content) VALUES (?, ?, ?, ?)",
-        (name, "", created_at, content),
-    )
+    # file_path is unique and not yet known: a throwaway value, so two
+    # creators sharing a database cannot collide.
+    resume_id = conn.execute(
+        "INSERT INTO resumes (name, file_path, created_at, content) VALUES (?, ?, ?, ?) "
+        "RETURNING id",
+        (name, f"new-{uuid.uuid4()}", created_at, content),
+    ).fetchall()[0][0]
     conn.commit()
-    resume_id = cursor.lastrowid
 
-    Path(resumes_dir).mkdir(parents=True, exist_ok=True)
-    file_path = str(Path(resumes_dir) / f"{resume_id}.md")
-    Path(file_path).write_text(content)
+    directory = jobstore.path(resumes_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    file_path = str(directory / f"{resume_id}.md")
+    jobstore.path(file_path).write_text(content)
 
     conn.execute(
         "UPDATE resumes SET file_path = ? WHERE id = ?",
@@ -198,7 +222,7 @@ def update_resume(
     row = cursor.fetchone()
     if row:
         file_path = row["file_path"]
-        Path(file_path).write_text(content)
+        jobstore.path(file_path).write_text(content)
 
 
 def delete_resume(
@@ -214,13 +238,13 @@ def delete_resume(
     conn.commit()
 
     if file_path:
-        Path(file_path).unlink(missing_ok=True)
+        jobstore.path(file_path).unlink(missing_ok=True)
 
 
 def set_rematch_running(conn: sqlite3.Connection, resume_id: int, running: bool) -> None:
     value = 1 if running else 0
     conn.execute(
-        "UPDATE resumes SET rematch_running = ? WHERE id = ?",
-        (value, resume_id),
+        "UPDATE resumes SET rematch_running = ?, rematch_host = ? WHERE id = ?",
+        (value, socket.gethostname() if running else None, resume_id),
     )
     conn.commit()

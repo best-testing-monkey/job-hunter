@@ -408,3 +408,12 @@ layer on via CSS once the functional pages exist.
   against that known-good report).
 - Visual: confirm the page matches the token table above (background,
   accent, contrast) — no light-mode CSS should exist to check.
+
+## Remote database (optional)
+
+With `JOBHUNTER_DATABASE_URL` set, `resumes` and `matches` live in the shared
+database, `matches.job_file` and `resumes.file_path` hold `db://` references,
+and listings, screenshots and embeddings are read from it (see the `jobstore`
+package in `job-scraper`). Without it, behaviour is unchanged.
+`resumes.rematch_host` keeps `start.sh` from clearing a rematch that another
+machine is running.

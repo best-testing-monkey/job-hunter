@@ -6,7 +6,11 @@ requires-python = ">=3.10"
 dependencies = [
     "flask",
     "markdown>=3.10.3",
+    "jobstore[postgres]",
 ]
+
+[tool.uv.sources]
+jobstore = { path = "../scraper/jobstore", editable = true }
 
 [dependency-groups]
 dev = [
