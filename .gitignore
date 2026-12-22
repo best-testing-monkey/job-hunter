@@ -20,3 +20,6 @@ __pycache__/
 # App-local generated data
 /app/*.db
 /app/instance/
+
+# Launcher runtime state (pids, logs)
+/run/

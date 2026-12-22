@@ -35,6 +35,23 @@ full architecture.
    venv's interpreter directly by path; it is not managed by this repo.
 3. [`uv`](https://docs.astral.sh/uv/) installed, for `app/`'s own venv.
 
+## Quick start (`start.sh`)
+
+```bash
+./start.sh            # check the environment, then start the web app on :5000
+./start.sh --fix      # full check; offers to install/update/correct anything missing
+./start.sh --check    # full check only, changes nothing (exit 1 if a required item fails)
+./start.sh --rematch  # also rematch every registered resume (resumes from the embedding cache)
+./start.sh --scrape   # also scrape all sites in the background
+./start.sh --status | --stop
+```
+
+It checks python/git/curl/uv, the `scraper/` and `resume-matcher/` checkouts
+(offering to clone and symlink them next to this repo), `uv sync` for the app and
+scraper, the matcher venv and its torch/transformers imports, headless Chromium,
+scraped jobs, and whether any of the three repos is behind `origin`. `-y` accepts
+every offered fix. Pids and logs go to `run/` (git-ignored).
+
 ## Running the app
 
 ```bash

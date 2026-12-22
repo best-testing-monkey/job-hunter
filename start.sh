@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# job-hunter launcher: checks the environment, offers to fix what is missing, starts the web app.
+#
+#   ./start.sh                 quick check, then start the web server (http://127.0.0.1:5000)
+#   ./start.sh --rematch       ...and rematch every registered resume (resumes from the embedding cache)
+#   ./start.sh --scrape        ...and scrape all sites in the background
+#   ./start.sh --check         full check only (no prompts, nothing changed); exit 1 if a required item fails
+#   ./start.sh --fix           full check, offering to install / update / correct each problem
+#   ./start.sh --status        show what is running
+#   ./start.sh --stop          stop the web server (only the server)
+#
+# Options (combine with the above):  -y / --yes   accept every offered fix
+#                                    --skip-checks  start without checking
+# Env: PORT (default 5000), JOB_SCRAPER_REPO / RESUME_MATCHER_REPO (clone URLs),
+#      MATCHER_VENV (default ~/.venvs/resume-matcher; the app hardcodes this path).
+#
+# Layout it expects (and can create):
+#   job-hunter/scraper         -> a job-scraper checkout   (symlink or real dir)
+#   job-hunter/resume-matcher  -> a resume-matcher checkout (symlink or real dir)
+# Processes are detached (setsid + nohup) and log to ./run/.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+RUN="$ROOT/run"
+PORT="${PORT:-5000}"
+URL="http://127.0.0.1:$PORT"
+MATCHER_VENV="${MATCHER_VENV:-$HOME/.venvs/resume-matcher}"
+SCRAPER_REPO="${JOB_SCRAPER_REPO:-https://github.com/best-testing-monkey/job-scraper.git}"
+MATCHER_REPO="${RESUME_MATCHER_REPO:-https://github.com/best-testing-monkey/resume-matcher.git}"
+DB="$ROOT/app/instance/matches.db"
+export PATH="$HOME/.local/bin:$PATH"
+mkdir -p "$RUN"
+
+YES=0; SKIP=0; MODE=""
+for a in "$@"; do
+  case "$a" in
+    -y|--yes) YES=1 ;;
+    --skip-checks) SKIP=1 ;;
+    --stop|--status|--scrape|--rematch|--check|--fix) MODE="$a" ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    *) echo "unknown option: $a"; sed -n '2,19p' "$0"; exit 2 ;;
+  esac
+done
+
+# ---------------------------------------------------------------- output / prompts
+if [[ -t 1 ]]; then G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else G=; Y=; R=; N=; fi
+ok()   { echo "  ${G}ok${N}    $*"; }
+warn() { echo "  ${Y}warn${N}  $*"; }
+bad()  { echo "  ${R}FAIL${N}  $*"; }
+FAILS=0; WARNS=0
+INTERACTIVE=1
+[[ "$MODE" == "--check" || ! -t 0 ]] && [[ $YES -eq 0 ]] && INTERACTIVE=0
+
+ask() {  # ask "question" -> 0 if the user (or --yes) agrees
+  [[ $YES -eq 1 ]] && { echo "  -> $1 (yes)"; return 0; }
+  [[ $INTERACTIVE -eq 1 ]] || return 1
+  local r; read -r -p "  ?     $1 [y/N] " r; [[ "$r" =~ ^[Yy] ]]
+}
+
+# ensure LABEL REQUIRED(1|0) CHECK_FN FIX_DESC FIX_FN
+ensure() {
+  local label="$1" req="$2" chk="$3" desc="$4" fix="$5"
+  if $chk >/dev/null 2>&1; then ok "$label"; return 0; fi
+  [[ $req -eq 1 ]] && bad "$label" || warn "$label"
+  if [[ -n "$fix" ]] && ask "Fix: $desc?"; then
+    if $fix && $chk >/dev/null 2>&1; then ok "$label (fixed)"; return 0; fi
+    echo "  fix did not resolve it"
+  elif [[ -n "$desc" && $INTERACTIVE -eq 0 ]]; then
+    echo "        fix: $desc   (run ./start.sh --fix)"
+  fi
+  [[ $req -eq 1 ]] && FAILS=$((FAILS+1)) || WARNS=$((WARNS+1))
+  return 1
+}
+
+# ---------------------------------------------------------------- checks and fixes
+chk_python() { python3 -c 'import sys; sys.exit(sys.version_info < (3,10))'; }
+chk_git()    { command -v git; }
+chk_curl()   { command -v curl; }
+chk_uv()     { command -v uv; }
+fix_uv()     { python3 -m pip install --user -q uv || python3 -m pip install --user --break-system-packages -q uv; hash -r; }
+
+# link_or_clone LINK CLONE_DIR REPO: ensure ../CLONE_DIR is a checkout, then symlink ROOT/LINK to it
+link_or_clone() {
+  local link="$1" dir="$2" repo="$3" target
+  target="$(dirname "$ROOT")/$dir"
+  [[ -d "$target/.git" ]] || git clone "$repo" "$target" || return 1
+  [[ -L "$ROOT/$link" || ! -e "$ROOT/$link" ]] || { echo "$ROOT/$link exists and is not a symlink; not touching it"; return 1; }
+  ln -sfn "$target" "$ROOT/$link"
+}
+chk_scraper()  { [[ -f "$ROOT/scraper/pyproject.toml" ]]; }
+fix_scraper()  { link_or_clone scraper job-scraper "$SCRAPER_REPO"; }
+chk_matcher()  { [[ -f "$ROOT/resume-matcher/job_matcher.py" ]]; }
+fix_matcher()  { link_or_clone resume-matcher resume-matcher "$MATCHER_REPO"; }
+
+chk_app_deps()     { (cd "$ROOT/app" && uv sync --check -q); }
+fix_app_deps()     { (cd "$ROOT/app" && uv sync -q); }
+chk_scraper_deps() { (cd "$ROOT/scraper" && uv sync --check -q); }
+fix_scraper_deps() { (cd "$ROOT/scraper" && uv sync -q); }
+
+chk_venv()  { [[ -x "$MATCHER_VENV/bin/python" ]]; }
+fix_venv()  { mkdir -p "$(dirname "$MATCHER_VENV")" && python3 -m venv --system-site-packages "$MATCHER_VENV"; }
+chk_ml()    { (cd "$ROOT/resume-matcher" && "$MATCHER_VENV/bin/python" -I -c 'import sys; sys.path.insert(0,"."); import torch, transformers, job_matcher'); }
+fix_ml()    { "$MATCHER_VENV/bin/python" -m pip install torch transformers accelerate; }
+
+chk_chromium() { (cd "$ROOT/scraper" && uv run python -c '
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    b = p.chromium.launch(); b.close()'); }
+fix_chromium() { (cd "$ROOT/scraper" && uv run playwright install chromium && { sudo -n true 2>/dev/null || [[ -t 0 ]]; } && sudo env "PATH=$PATH" uv run playwright install-deps chromium); }
+
+chk_jobs()  { compgen -G "$ROOT/scraper/jobs/*.md" >/dev/null; }
+fix_jobs()  { (cd "$ROOT/scraper" && uv run python -m job_scraper scrape --site working_nomads --no-screenshots); }
+
+chk_port() {  # free, or already ours
+  alive "$RUN/flask.pid" && return 0
+  ! python3 -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1',$PORT))==0 else 1)"
+}
+
+check_updates() {  # for each repo: fetch, offer fast-forward if behind
+  local d name br behind
+  for d in "$ROOT" "$ROOT/scraper" "$ROOT/resume-matcher"; do
+    [[ -e "$d/.git" ]] || continue
+    name="$(basename "$(readlink -f "$d")")"
+    br="$(git -C "$d" symbolic-ref -q --short HEAD)" || { warn "$name: detached HEAD, skipping update check"; continue; }
+    if ! timeout 20 git -C "$d" fetch -q origin 2>/dev/null; then warn "$name: could not reach origin (offline?)"; continue; fi
+    behind="$(git -C "$d" rev-list --count "HEAD..origin/$br" 2>/dev/null || echo 0)"
+    if [[ "$behind" -eq 0 ]]; then ok "$name up to date ($br)"; continue; fi
+    warn "$name is $behind commit(s) behind origin/$br"
+    if ask "Update $name (git pull --ff-only origin $br)?"; then
+      git -C "$d" pull -q --ff-only origin "$br" && ok "$name updated" || { warn "$name: pull failed (local changes?)"; WARNS=$((WARNS+1)); }
+    else WARNS=$((WARNS+1)); fi
+  done
+}
+
+run_checks() {  # run_checks full|quick
+  local full=0; [[ "$1" == full ]] && full=1
+  echo "Environment:"
+  ensure "python3 >= 3.10" 1 chk_python "" ""
+  ensure "git"  1 chk_git  "install git (e.g. sudo apt install git)" ""
+  ensure "curl" 1 chk_curl "install curl (e.g. sudo apt install curl)" ""
+  ensure "uv" 1 chk_uv "pip install --user uv" fix_uv
+  echo "Projects:"
+  ensure "scraper/ (job-scraper checkout)" 1 chk_scraper "clone $SCRAPER_REPO next to this repo and symlink it" fix_scraper
+  ensure "resume-matcher/ checkout" 1 chk_matcher "clone $MATCHER_REPO next to this repo and symlink it" fix_matcher
+  echo "Dependencies:"
+  command -v uv >/dev/null && {
+    ensure "app deps (uv sync)" 1 chk_app_deps "uv sync in app/" fix_app_deps
+    chk_scraper && ensure "scraper deps (uv sync)" 1 chk_scraper_deps "uv sync in scraper/" fix_scraper_deps
+  }
+  ensure "matcher venv ($MATCHER_VENV)" 1 chk_venv "create it (python3 -m venv --system-site-packages)" fix_venv
+  if [[ $full -eq 1 ]] && chk_venv && chk_matcher; then
+    ensure "matcher imports (torch, transformers, job_matcher)" 1 chk_ml "pip install torch transformers accelerate into the venv (large download)" fix_ml
+  fi
+  ensure "port $PORT free" 1 chk_port "" ""
+  if [[ $full -eq 1 ]]; then
+    echo "Optional:"
+    ensure "headless Chromium for browser scrapers / screenshots" 0 chk_chromium "playwright install chromium + system libs (uses sudo)" fix_chromium
+    ensure "scraped jobs present (scraper/jobs/*.md)" 0 chk_jobs "run a small scrape (working_nomads)" fix_jobs
+    echo "Updates:"
+    check_updates
+  fi
+  echo
+  if [[ $FAILS -gt 0 ]]; then echo "${R}$FAILS required check(s) failed${N}, $WARNS warning(s)."; return 1; fi
+  echo "${G}All required checks passed${N} ($WARNS warning(s))."
+}
+
+# ---------------------------------------------------------------- run control
+resume_ids() {
+  python3 -I -c "
+import sqlite3,sys
+try: print(*[r[0] for r in sqlite3.connect(sys.argv[1]).execute('select id from resumes')])
+except Exception: pass" "$DB"
+}
+alive() { [[ -f "$1" ]] && kill -0 "$(cat "$1")" 2>/dev/null; }
+
+status() {
+  if alive "$RUN/flask.pid"; then echo "web:    running (pid $(cat "$RUN/flask.pid")) $URL"; else echo "web:    stopped"; fi
+  if alive "$RUN/scrape.pid"; then echo "scrape: running (pid $(cat "$RUN/scrape.pid"))"; else echo "scrape: not running"; fi
+  echo "jobs:   $(ls "$ROOT/scraper/jobs" 2>/dev/null | wc -l) markdown files"
+  if curl -sf -m 2 "$URL/health" >/dev/null; then
+    for id in $(resume_ids); do echo "resume $id rematch: $(curl -s -m 2 "$URL/resumes/$id/rematch-status")"; done
+  fi
+}
+
+stop() {
+  if alive "$RUN/flask.pid"; then kill "$(cat "$RUN/flask.pid")" && echo "web server stopped"; else echo "web server not running"; fi
+  rm -f "$RUN/flask.pid"
+}
+
+start_web() {
+  if alive "$RUN/flask.pid"; then echo "web already running (pid $(cat "$RUN/flask.pid"))"; return 0; fi
+  ( cd "$ROOT/app" && setsid nohup uv run flask --app webapp run --port "$PORT" >"$RUN/flask.log" 2>&1 & echo $! >"$RUN/flask.pid" )
+  for _ in $(seq 1 30); do curl -sf -m 1 "$URL/health" >/dev/null && { echo "web up: $URL"; return 0; }; sleep 1; done
+  echo "web did not come up; see $RUN/flask.log"; return 1
+}
+
+start_scrape() {
+  if alive "$RUN/scrape.pid"; then echo "scrape already running"; return 0; fi
+  ( cd "$ROOT/scraper" && setsid nohup uv run python -m job_scraper scrape --site all >"$RUN/scrape.log" 2>&1 & echo $! >"$RUN/scrape.pid" )
+  echo "scrape started (log: $RUN/scrape.log)"
+}
+
+rematch_all() {  # the matcher is not thread-safe and CPU-bound: the app runs them one at a time
+  local ids; ids=$(resume_ids)
+  [[ -z "$ids" ]] && { echo "no registered resumes (register one in the web UI first)"; return 0; }
+  for id in $ids; do curl -s -o /dev/null -X POST "$URL/resumes/$id/rematch" && echo "rematch started for resume $id"; done
+}
+
+# ---------------------------------------------------------------- main
+case "$MODE" in
+  --stop)   stop; exit 0 ;;
+  --status) status; exit 0 ;;
+  --check)  run_checks full; exit $? ;;
+  --fix)    run_checks full; exit $? ;;
+esac
+
+if [[ $SKIP -eq 0 ]]; then run_checks quick || { echo "Fix the above (./start.sh --fix offers to), or use --skip-checks."; exit 1; }; fi
+start_web || exit 1
+case "$MODE" in
+  --scrape)  start_scrape ;;
+  --rematch) rematch_all ;;
+esac
