@@ -122,6 +122,13 @@ def save_travel_settings(resume_id):
     return redirect(url_for("main.resume_detail", resume_id=resume_id))
 
 
+# Resumes with a rematch thread alive in *this* process. The DB flag alone can't
+# guard against double starts: a killed server leaves it set forever, and the
+# matcher is not thread-safe, so a second concurrent run for one resume is unsafe.
+_ACTIVE_REMATCHES: set[int] = set()
+_ACTIVE_LOCK = threading.Lock()
+
+
 def _run_rematch(resume_id: int, resume_file_path: str, db_path: str) -> None:
     conn = db.get_connection(db_path)
     try:
@@ -146,6 +153,8 @@ def _run_rematch(resume_id: int, resume_file_path: str, db_path: str) -> None:
                 job_posted=job_info.get("posted"),
             )
     finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE_REMATCHES.discard(resume_id)
         db.set_rematch_running(conn, resume_id, False)
         conn.close()
 
@@ -156,13 +165,23 @@ def rematch_resume(resume_id):
     resume = db.get_resume(conn, resume_id)
     if resume is None:
         abort(404)
+    with _ACTIVE_LOCK:
+        if resume_id in _ACTIVE_REMATCHES:
+            return redirect(url_for("main.resume_detail", resume_id=resume_id))
+        _ACTIVE_REMATCHES.add(resume_id)
     db.set_rematch_running(conn, resume_id, True)
-    thread = threading.Thread(
-        target=_run_rematch,
-        args=(resume_id, resume["file_path"], current_app.config["DATABASE"]),
-        daemon=True,
-    )
-    thread.start()
+    try:
+        thread = threading.Thread(
+            target=_run_rematch,
+            args=(resume_id, resume["file_path"], current_app.config["DATABASE"]),
+            daemon=True,
+        )
+        thread.start()
+    except Exception:
+        with _ACTIVE_LOCK:
+            _ACTIVE_REMATCHES.discard(resume_id)
+        db.set_rematch_running(conn, resume_id, False)
+        raise
     return redirect(url_for("main.resume_detail", resume_id=resume_id))
 
 

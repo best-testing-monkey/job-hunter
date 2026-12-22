@@ -112,7 +112,7 @@ chk_jobs()  { compgen -G "$ROOT/scraper/jobs/*.md" >/dev/null; }
 fix_jobs()  { (cd "$ROOT/scraper" && uv run python -m job_scraper scrape --site working_nomads --no-screenshots); }
 
 chk_port() {  # free, or already ours
-  alive "$RUN/flask.pid" && return 0
+  alive "$RUN/flask.pid" "$WEB_PAT" && return 0
   ! python3 -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(('127.0.0.1',$PORT))==0 else 1)"
 }
 
@@ -171,11 +171,28 @@ import sqlite3,sys
 try: print(*[r[0] for r in sqlite3.connect(sys.argv[1]).execute('select id from resumes')])
 except Exception: pass" "$DB"
 }
-alive() { [[ -f "$1" ]] && kill -0 "$(cat "$1")" 2>/dev/null; }
+# alive PIDFILE PATTERN: the pid exists AND its command line contains PATTERN (a recycled pid
+# belonging to some other program does not count). A pidfile that fails this is stale: removed.
+alive() {
+  local pid; pid="$(cat "$1" 2>/dev/null)" || return 1
+  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null \
+     && tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q -- "$2"; then return 0; fi
+  rm -f "$1"; return 1
+}
+WEB_PAT="flask --app webapp"
+SCRAPE_PAT="job_scraper scrape"
+# strays PATTERN PIDFILE: pids of matching processes other than the one in PIDFILE (started outside this script)
+strays() {
+  local own; own="$(cat "$2" 2>/dev/null || true)"
+  pgrep -f -- "$1" | grep -v -x -- "${own:-none}" | grep -v -x -- "$$" | tr '\n' ' '
+}
 
 status() {
-  if alive "$RUN/flask.pid"; then echo "web:    running (pid $(cat "$RUN/flask.pid")) $URL"; else echo "web:    stopped"; fi
-  if alive "$RUN/scrape.pid"; then echo "scrape: running (pid $(cat "$RUN/scrape.pid"))"; else echo "scrape: not running"; fi
+  local x
+  if alive "$RUN/flask.pid" "$WEB_PAT"; then echo "web:    running (pid $(cat "$RUN/flask.pid")) $URL"; else echo "web:    stopped"; fi
+  x="$(strays "$WEB_PAT" "$RUN/flask.pid")"; [[ -n "$x" ]] && echo "        ${Y}other flask process(es) not started by this script: $x${N}"
+  if alive "$RUN/scrape.pid" "$SCRAPE_PAT"; then echo "scrape: running (pid $(cat "$RUN/scrape.pid"))"; else echo "scrape: not running"; fi
+  x="$(strays "$SCRAPE_PAT" "$RUN/scrape.pid")"; [[ -n "$x" ]] && echo "        ${Y}other scrape process(es) not started by this script: $x${N}"
   echo "jobs:   $(ls "$ROOT/scraper/jobs" 2>/dev/null | wc -l) markdown files"
   if curl -sf -m 2 "$URL/health" >/dev/null; then
     for id in $(resume_ids); do echo "resume $id rematch: $(curl -s -m 2 "$URL/resumes/$id/rematch-status")"; done
@@ -183,30 +200,57 @@ status() {
 }
 
 stop() {
-  if alive "$RUN/flask.pid"; then kill "$(cat "$RUN/flask.pid")" && echo "web server stopped"; else echo "web server not running"; fi
+  if alive "$RUN/flask.pid" "$WEB_PAT"; then stop_group "$RUN/flask.pid" && echo "web server stopped"; else echo "web server not running"; fi
   rm -f "$RUN/flask.pid"
 }
 
+# launch PIDFILE LOG DIR CMD...: run detached in its own session; the pidfile gets the real
+# process (a session/group leader, so stop_group can take the whole tree down).
+launch() {
+  local pf="$1" log="$2" dir="$3"; shift 3
+  ( cd "$dir" || exit 1; setsid nohup "$@" >"$log" 2>&1 & echo $! >"$pf" )
+}
+stop_group() { kill -- "-$(cat "$1")" 2>/dev/null || kill "$(cat "$1")"; rm -f "$1"; }
+
+# No server is running at this point, so any rematch still marked "running" was killed with it.
+clear_stale_rematch_flags() {
+  python3 -I -c "
+import sqlite3,sys
+try:
+    c=sqlite3.connect(sys.argv[1]); n=c.execute('update resumes set rematch_running=0 where rematch_running=1').rowcount; c.commit()
+    if n: print(f'cleared stale rematch flag on {n} resume(s) (left over from a killed server)')
+except Exception: pass" "$DB"
+}
+
 start_web() {
-  if alive "$RUN/flask.pid"; then echo "web already running (pid $(cat "$RUN/flask.pid"))"; return 0; fi
-  ( cd "$ROOT/app" && setsid nohup uv run flask --app webapp run --port "$PORT" >"$RUN/flask.log" 2>&1 & echo $! >"$RUN/flask.pid" )
+  if alive "$RUN/flask.pid" "$WEB_PAT"; then echo "web already running (pid $(cat "$RUN/flask.pid"))"; return 0; fi
+  local x; x="$(strays "$WEB_PAT" "$RUN/flask.pid")"
+  if [[ -n "$x" ]]; then echo "another flask app is already running (pid $x), not started by this script; stop it first"; return 1; fi
+  clear_stale_rematch_flags
+  launch "$RUN/flask.pid" "$RUN/flask.log" "$ROOT/app" uv run flask --app webapp run --port "$PORT"
   for _ in $(seq 1 30); do curl -sf -m 1 "$URL/health" >/dev/null && { echo "web up: $URL"; return 0; }; sleep 1; done
   echo "web did not come up; see $RUN/flask.log"; return 1
 }
 
 start_scrape() {
-  if alive "$RUN/scrape.pid"; then echo "scrape already running"; return 0; fi
-  ( cd "$ROOT/scraper" && setsid nohup uv run python -m job_scraper scrape --site all >"$RUN/scrape.log" 2>&1 & echo $! >"$RUN/scrape.pid" )
+  if alive "$RUN/scrape.pid" "$SCRAPE_PAT"; then echo "scrape already running (pid $(cat "$RUN/scrape.pid"))"; return 0; fi
+  local x; x="$(strays "$SCRAPE_PAT" "$RUN/scrape.pid")"
+  if [[ -n "$x" ]]; then echo "a scrape is already running (pid $x), not started by this script; two at once would collide on the DB"; return 1; fi
+  launch "$RUN/scrape.pid" "$RUN/scrape.log" "$ROOT/scraper" uv run python -m job_scraper scrape --site all
   echo "scrape started (log: $RUN/scrape.log)"
 }
 
 rematch_all() {  # the matcher is not thread-safe and CPU-bound: the app runs them one at a time
   local ids; ids=$(resume_ids)
   [[ -z "$ids" ]] && { echo "no registered resumes (register one in the web UI first)"; return 0; }
-  for id in $ids; do curl -s -o /dev/null -X POST "$URL/resumes/$id/rematch" && echo "rematch started for resume $id"; done
+  for id in $ids; do
+    if curl -s -m 2 "$URL/resumes/$id/rematch-status" | grep -q '"running":true'; then echo "rematch already running for resume $id"; continue; fi
+    curl -s -o /dev/null -X POST "$URL/resumes/$id/rematch" && echo "rematch started for resume $id"
+  done
 }
 
 # ---------------------------------------------------------------- main
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (tests): functions only
 case "$MODE" in
   --stop)   stop; exit 0 ;;
   --status) status; exit 0 ;;
@@ -217,6 +261,6 @@ esac
 if [[ $SKIP -eq 0 ]]; then run_checks quick || { echo "Fix the above (./start.sh --fix offers to), or use --skip-checks."; exit 1; }; fi
 start_web || exit 1
 case "$MODE" in
-  --scrape)  start_scrape ;;
+  --scrape)  start_scrape || exit 1 ;;
   --rematch) rematch_all ;;
 esac
