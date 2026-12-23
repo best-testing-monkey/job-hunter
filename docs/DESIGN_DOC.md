@@ -456,3 +456,21 @@ a fetch is a background job that the agent follows.
   that died without being asked to.
 - `resume_add` reads only absolute `.md`, `.markdown` or `.txt` paths, because
   the agent chooses the path.
+
+## Slice 2: several resumes, with tips (2026-12)
+
+- `resumes` gained `email`, `phone`, `notes` and `top_n`; `matches` gained
+  `tipped_at`; status `Tipped` was added. `init_db` adds the columns to an
+  existing local or remote database, and older code keeps working with it.
+- `service.overview` builds `/shortlists`: each resume's top `top_n` (10), with
+  the other resumes that list the same posting. A resume's own shortlist page
+  uses `top_n`, or 50 without it.
+- `service.tip` writes the mail; `/matches/<id>/tip` offers it as a `mailto:`
+  link. The app holds no mail password and cannot see whether it was sent, so
+  `Tipped` is set by the user.
+- `redact` also replaces the stored email, and the stored phone number however it
+  is written (matched on its last eight digits).
+- A resume whose scoring fails is reported in the fetch status; the others are
+  still scored.
+- Through the agent tools nothing changed: they neither read the contact details
+  nor set `Tipped` (slice 4).

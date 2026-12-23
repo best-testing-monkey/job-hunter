@@ -93,3 +93,21 @@ def test_embedding_cache(url):
     fresh = remote_store.RemoteEmbeddingCache()
     assert fresh.get("db://jobs/a.md", 0, 5, 2, "m") == [1.0]
     assert fresh.get("db://jobs/a.md", 0, 5, 1, "m") is None
+
+
+def test_contact_details_tips_and_index(url, monkeypatch):
+    jobstore.files.ensure_schema(jobstore.shared())
+    jobstore.path("db://jobs/pro_act-1-tester.md").write_text(LISTING)
+    client = create_app().test_client()
+    client.post("/resumes", data={"name": "Me", "content": "I test.",
+                                  "email": "me@example.com", "top_n": "3"})
+    monkeypatch.setattr(matcher, "run_embed_match", lambda path, job_files=None, on_progress=None: [
+        {"job_file": "db://jobs/pro_act-1-tester.md", "score": 0.9}])
+    _run_rematch(1, url)
+
+    assert "Tester" in client.get("/shortlists").get_data(as_text=True)
+    assert "mailto:me@example.com" in client.get("/matches/1/tip").get_data(as_text=True)
+    client.post("/matches/1/status", data={"status": "Tipped"})
+    match = db.get_match(jobstore.shared(), 1)
+    assert match["status"] == "Tipped" and match["tipped_at"]
+    assert "Tester" not in client.get("/shortlists").get_data(as_text=True)

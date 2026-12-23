@@ -8,6 +8,19 @@ I add several resumes with their owners' contact details, fetch listings once,
 get the best N (default 10) per resume judged, and for each either dismiss it,
 mark it Applied, or send it to that person as a tip.
 
+## Status 2026-12-23: built
+
+| Requirement | State |
+|---|---|
+| Contact details (web and CLI), removed with the resume | done |
+| Fetch scores every resume; one failure does not stop the others | done |
+| Index across resumes: top N, verdict filter, shared listings, actions | done |
+| Tips: prefilled mail, Mark as tipped | done; not tried with a real mail program |
+| Contact filter covers the stored email and phone | done |
+| Documentation | done |
+
+Judging per resume uses the slice 3 tools with a `resume_id`.
+
 ## Already there
 
 Several resumes, and matches, status and travel limit per resume.

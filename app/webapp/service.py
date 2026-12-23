@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import subprocess
@@ -15,6 +16,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import jobstore
 from jobstore import files
@@ -27,6 +29,7 @@ SCRAPER_DIR = Path(__file__).resolve().parents[2] / "scraper"
 BATCH = 25  # scores are saved, and can be read, after each batch
 NEW_FOR = timedelta(days=2)  # how long a listing is marked new
 VERDICTS = ("strong", "possible", "no")
+TOP_PER_RESUME = 10  # on the index across resumes, unless the resume says otherwise
 DECISIONS = {"dismiss": "Non-match", "apply": "Applied", "reopen": "New"}
 
 
@@ -104,12 +107,27 @@ def get_resume(conn, resume_id: int | None = None):
     return resume
 
 
+def redacted(resume, text: str) -> str:
+    return redact(text, resume["person_name"], resume["email"], resume["phone"])
+
+
 def list_resumes(conn) -> list[dict]:
     return [
-        {"id": r["id"], "label": redact(r["name"], r["person_name"]),
+        {"id": r["id"], "label": redacted(r, r["name"]),
          "name_filtered": bool(r["person_name"])}
         for r in db.list_resumes(conn)
     ]
+
+
+def check_details(details: dict) -> str | None:
+    """What is wrong with the given email, phone, notes and top_n, if anything."""
+    email = (details.get("email") or "").strip()
+    if email and not re.fullmatch(r"[^@\s,;<>?&]+@[^@\s,;<>?&]+\.[^@\s,;<>?&]+", email):
+        return "That email address does not look right."
+    top = str(details.get("top_n") or "").strip()
+    if top and not (top.isdigit() and 1 <= int(top) <= 500):
+        return "The number of matches must be between 1 and 500."
+    return None
 
 
 def add_resume(conn, resumes_dir: str, name: str, content: str | None = None,
@@ -201,7 +219,8 @@ def verdict_is_current(match, digest: str) -> bool:
     )
 
 
-def shortlist(conn, resume, top: int = 50, travel_filter: bool = True) -> list[dict]:
+def shortlist(conn, resume, top: int = 50, travel_filter: bool = True,
+              with_file: bool = False) -> list[dict]:
     """The best `top` live, undecided matches within the travel limit."""
     state_of = jobs.stale_checker()
     existing = set(job_files())
@@ -228,7 +247,52 @@ def shortlist(conn, resume, top: int = 50, travel_filter: bool = True) -> list[d
             "verdict": match["verdict"] if current else None,
             "reason": match["verdict_reason"] if current else None,
         })
+        if with_file:
+            result[-1]["job_file"] = match["job_file"]
     return result
+
+
+def overview(conn) -> list[tuple]:
+    """(resume, its top rows) for every resume. A row's also_for names the other
+    resumes that list the same posting."""
+    lists = [
+        (resume, shortlist(conn, resume, resume["top_n"] or TOP_PER_RESUME, with_file=True))
+        for resume in db.list_resumes(conn)
+    ]
+    listed_for: dict[str, list] = {}
+    for resume, rows in lists:
+        for row in rows:
+            listed_for.setdefault(row["job_file"], []).append(resume)
+    for resume, rows in lists:
+        for row in rows:
+            row["also_for"] = [
+                other["name"] for other in listed_for[row.pop("job_file")]
+                if other["id"] != resume["id"]
+            ]
+    return lists
+
+
+def tip(conn, match_id: int) -> dict:
+    """The mail suggesting a posting to the resume's owner. Without the verdict."""
+    match = _match(conn, match_id)
+    resume = get_resume(conn, match["resume_id"])
+    if jobs.job_stale_state(match["job_file"])[0] != "live":
+        raise ServiceError("this posting is no longer listed")
+    info = jobs.parse_job_file(match["job_file"])
+    first = (resume["person_name"] or "").split()
+    lines = [f"Hi {first[0]}," if first else "Hi,", "",
+             "I saw this posting and thought of you.", "", match["title"]]
+    for label, value in (("Client", info.get("client")), ("Location", match["location"]),
+                         ("Link", info.get("source") or match["source_url"])):
+        if value:
+            lines.append(f"{label}: {value}")
+    return {"to": resume["email"], "subject": f"Job tip: {match['title']}",
+            "body": "\n".join(lines)}
+
+
+def mailto(to: str, subject: str, body: str) -> str:
+    body = "\r\n".join(body.splitlines())
+    return f"mailto:{quote(to, safe='@')}?subject={quote(subject, safe='')}&body={quote(body, safe='')}"
 
 
 def pending(conn, resume, top: int = 50) -> list[dict]:
@@ -253,7 +317,7 @@ def show(conn, match_id: int) -> dict:
     current = verdict_is_current(match, resume_hash(resume))
     result = {
         "match_id": match_id,
-        "resume": redact(resume["content"], resume["person_name"]),
+        "resume": redacted(resume, resume["content"]),
         "posting": posting,
         "status": match["status"],
         "verdict": match["verdict"] if current else None,
@@ -485,8 +549,8 @@ def fetch(conn=None, sites: list[str] | None = None, refresh: bool = False,
                 try:
                     status["scored"][resume["id"]] = score_unranked(
                         conn, resume, progress, embedded)
-                except (subprocess.CalledProcessError, OSError) as exc:
-                    status["errors"][resume["id"]] = str(exc)
+                except Exception as exc:  # the other resumes still get scored
+                    status["errors"][resume["id"]] = f"{type(exc).__name__}: {exc}"
             status.update(state="finished", stage="done")
         except _Cancelled:
             status["state"] = "cancelled"

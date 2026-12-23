@@ -23,8 +23,24 @@ def _phone(match: re.Match) -> str:
     return "[phone]"
 
 
-def redact(text: str, person_name: str | None = None) -> str:
-    text = _EMAIL.sub("[email]", text or "")
+def _stored_phone(phone: str | None) -> re.Pattern | None:
+    """The stored number however it is written: with or without country code,
+    spaces or dashes. Its last eight digits identify it."""
+    digits = re.sub(r"\D", "", phone or "")
+    if len(digits) < 6:
+        return None
+    body = r"[ \t().-]*".join(digits[-8:])
+    return re.compile(rf"(?<![\d+])\(?\+?(?:\d[ \t().-]*){{0,6}}?{body}(?!\d)")
+
+
+def redact(text: str, person_name: str | None = None, email: str | None = None,
+           phone: str | None = None) -> str:
+    text = text or ""
+    if (email or "").strip():
+        text = re.sub(re.escape(email.strip()), "[email]", text, flags=re.IGNORECASE)
+    if stored := _stored_phone(phone):
+        text = stored.sub("[phone]", text)
+    text = _EMAIL.sub("[email]", text)
     text = _PROFILE.sub("[profile]", text)
     text = _PHONE.sub(_phone, text)
     name = (person_name or "").strip()

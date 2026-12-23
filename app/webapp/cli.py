@@ -48,6 +48,11 @@ def parser() -> argparse.ArgumentParser:
     edit.add_argument("--name")
     edit.add_argument("--file")
     edit.add_argument("--person-name")
+    for action in (add, edit):
+        action.add_argument("--email", help="for tips; removed from what an agent sees")
+        action.add_argument("--phone")
+        action.add_argument("--notes")
+        action.add_argument("--top", type=int, help="matches listed for this resume")
     actions.add_parser("list")
 
     fetch = commands.add_parser("fetch", help="scrape, then score new listings")
@@ -84,10 +89,16 @@ def run(args, conn, resumes_dir):
     if args.command == "resume":
         if args.action == "list":
             return service.list_resumes(conn)
+        details = {"email": args.email, "phone": args.phone, "notes": args.notes,
+                   "top_n": args.top}
+        if error := service.check_details(details):
+            raise service.ServiceError(error)
         if args.action == "add":
-            return {"id": service.add_resume(
+            resume_id = service.add_resume(
                 conn, resumes_dir, args.name, path=str(Path(args.file).resolve()),
-                person_name=args.person_name)}
+                person_name=args.person_name)
+            db.set_resume_details(conn, resume_id, **details)
+            return {"id": resume_id}
         content = Path(args.file).read_text() if args.file else None
         if content is not None and not content.strip():
             raise service.ServiceError(f"{args.file} is empty")
@@ -96,6 +107,7 @@ def run(args, conn, resumes_dir):
             conn, resume["id"], args.name or resume["name"],
             content if content is not None else resume["content"], args.person_name,
         )
+        db.set_resume_details(conn, resume["id"], **details)
         return {"id": resume["id"]}
     if args.command in ("shortlist", "pending"):
         listing = getattr(service, args.command)
