@@ -8,6 +8,7 @@ import json
 import os
 import random
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -290,6 +291,27 @@ def decide(conn, match_id: int, decision: str) -> str:
     return DECISIONS[decision]
 
 
+class _Cancelled(BaseException):
+    """Raised in a running fetch by SIGTERM; a BaseException, so no step swallows it."""
+
+
+@contextlib.contextmanager
+def _cancellable():
+    if threading.current_thread() is not threading.main_thread():
+        yield  # only the main thread can handle signals
+        return
+
+    def cancel(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # let the cleanup finish
+        raise _Cancelled
+
+    previous = signal.signal(signal.SIGTERM, cancel)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def scrape(sites: list[str], refresh: bool = False, on_site=lambda site, counters: None,
            on_plan=lambda sites: None) -> bool:
     """Run the scraper; its output goes to stderr. False if a site failed."""
@@ -302,15 +324,19 @@ def scrape(sites: list[str], refresh: bool = False, on_site=lambda site, counter
     env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
     with subprocess.Popen(command, cwd=SCRAPER_DIR, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, text=True) as process:
-        for line in process.stdout:
-            print(line, end="", file=sys.stderr, flush=True)
-            # "sites: [planned]" first, then "<site>: {counters}" as each ends
-            site, _, value = line.partition(": ")
-            with contextlib.suppress(ValueError):
-                if site == "sites" and value.startswith("["):
-                    on_plan(json.loads(value))
-                elif value.startswith("{"):
-                    on_site(site, json.loads(value))
+        try:
+            for line in process.stdout:
+                print(line, end="", file=sys.stderr, flush=True)
+                # "sites: [planned]" first, then "<site>: {counters}" as each ends
+                site, _, value = line.partition(": ")
+                with contextlib.suppress(ValueError):
+                    if site == "sites" and value.startswith("["):
+                        on_plan(json.loads(value))
+                    elif value.startswith("{"):
+                        on_site(site, json.loads(value))
+        except BaseException:
+            process.terminate()  # uv passes this on to the scraper
+            raise
     return process.returncode == 0
 
 
@@ -404,7 +430,7 @@ def fetch_status() -> dict:
 def fetch(conn=None, sites: list[str] | None = None, refresh: bool = False,
           skip_scrape: bool = False, progress=lambda message: None) -> dict:
     """Scrape, then score what is new for every resume."""
-    with _lock("fetch", wait=False):
+    with _lock("fetch", wait=False), _cancellable():
         status = {"state": "running", "pid": os.getpid(), "started_at": _now(),
                   "stage": "starting", "stage_started_at": _now(), "scrape_ok": None,
                   "sites_planned": [], "sites": {}, "embedding": None,
@@ -462,6 +488,8 @@ def fetch(conn=None, sites: list[str] | None = None, refresh: bool = False,
                 except (subprocess.CalledProcessError, OSError) as exc:
                     status["errors"][resume["id"]] = str(exc)
             status.update(state="finished", stage="done")
+        except _Cancelled:
+            status["state"] = "cancelled"
         except BaseException as exc:
             status.update(state="failed", error=f"{type(exc).__name__}: {exc}")
             raise
@@ -469,6 +497,20 @@ def fetch(conn=None, sites: list[str] | None = None, refresh: bool = False,
             status["finished_at"] = _now()
             _write_status(status)
         return {k: status[k] for k in ("scrape_ok", "scored", "errors")}
+
+
+def fetch_cancel() -> dict:
+    """Stop the running fetch, whoever started it. Saved results stay."""
+    status = fetch_status()
+    if status["state"] != "running":
+        raise ServiceError("no fetch is running")
+    with contextlib.suppress(ProcessLookupError):  # it just ended
+        os.kill(status["pid"], signal.SIGTERM)
+    deadline = time.monotonic() + 30
+    while status["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.2)
+        status = fetch_status()
+    return status
 
 
 def fetch_command(sites, refresh, skip_scrape) -> list[str]:

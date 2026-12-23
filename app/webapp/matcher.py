@@ -85,11 +85,15 @@ def _run_reporting(command: list[str], cwd: Path, on_progress) -> None:
     with subprocess.Popen(
         command, cwd=str(cwd), stdout=2, stderr=subprocess.PIPE, text=True
     ) as process:
-        for line in process.stderr:
-            found = re.fullmatch(r"embedded (\d+)/(\d+)\n", line)
-            if found:
-                on_progress(int(found[1]), int(found[2]))
-            else:
-                print(line, end="", file=sys.stderr, flush=True)
+        try:
+            for line in process.stderr:
+                found = re.fullmatch(r"embedded (\d+)/(\d+)\n", line)
+                if found:
+                    on_progress(int(found[1]), int(found[2]))
+                else:
+                    print(line, end="", file=sys.stderr, flush=True)
+        except BaseException:
+            process.kill()  # or leaving the block waits for the whole batch
+            raise
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, command)

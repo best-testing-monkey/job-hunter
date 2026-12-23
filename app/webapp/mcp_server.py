@@ -75,11 +75,19 @@ def fetch_start(sites: list[str] | None = None, refresh: bool = False,
 
 @server.tool()
 def fetch_status() -> dict:
-    """The running or last fetch. state: never, running, finished, failed or
-    interrupted. While running: stage (starting, scraping, embedding), progress,
+    """The running or last fetch. state: never, running, finished, failed,
+    cancelled or interrupted. While running: stage (starting, scraping, embedding), progress,
     eta_seconds for that stage (null if unknown, see eta_note) and
     check_again_seconds. shortlist and pending work meanwhile."""
     return service.fetch_status()
+
+
+@server.tool()
+def fetch_cancel() -> dict:
+    """Stop the running fetch, also one started elsewhere. Only when the user asks.
+    Saved scores stay; a new fetch_start picks up the rest."""
+    with _reasons():
+        return service.fetch_cancel()
 
 
 @server.tool()

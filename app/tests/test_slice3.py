@@ -146,3 +146,48 @@ def test_embedding_progress_reaches_the_status(conn, tmp_path, monkeypatch):
     service.fetch(conn, skip_scrape=True)
     # two batches; the first one's results are readable during the second
     assert seen == [25, 0, 30, 25]
+
+
+def test_nothing_to_cancel():
+    with pytest.raises(service.ServiceError, match="no fetch is running"):
+        service.fetch_cancel()
+
+
+@pytest.mark.parametrize("stage", ["scraping", "embedding"])
+def test_cancel_stops_the_fetch_and_its_subprocess(tmp_path, monkeypatch, stage):
+    app = str(service.Path(service.__file__).resolve().parents[1])
+    pid_file = tmp_path / "worker.pid"
+    worker = (f"import os, sys, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); "
+              "print('embedded 1/9', file=sys.stderr, flush=True); time.sleep(60)")
+    body = f"""
+import subprocess, sys
+from pathlib import Path
+sys.path.insert(0, {app!r})
+from webapp import db, matcher, service
+service.INSTANCE = Path({str(service.INSTANCE)!r})
+conn = db.get_connection({str(tmp_path / "m.db")!r})
+db.init_db(conn)
+command = [sys.executable, "-c", {worker!r}]
+if {stage!r} == "scraping":
+    real = subprocess.Popen
+    service.subprocess.Popen = lambda c, **kw: real(command, **{{**kw, "cwd": None}})
+    service.fetch(conn)
+else:
+    db.create_resume(conn, {str(tmp_path / "r")!r}, "A", "text")
+    service.score_unranked = lambda *a: matcher._run_reporting(
+        command, Path("."), lambda i, n: None)
+    service.fetch(conn, skip_scrape=True)
+"""
+    monkeypatch.setattr(service, "fetch_command", _child(body))
+    service.fetch_start()
+    deadline = time.monotonic() + 20
+    while not (pid_file.exists() and pid_file.read_text()):
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    assert service.fetch_cancel()["state"] == "cancelled"
+    worker_pid = int(pid_file.read_text())
+    while service.Path(f"/proc/{worker_pid}").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    with service._lock("fetch", wait=False):
+        pass  # released: a new fetch can start

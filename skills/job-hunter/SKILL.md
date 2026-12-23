@@ -14,6 +14,7 @@ job-hunter folder. Output is JSON.
 | `resume_add` | `./jh resume add --name "..." --file cv.md --person-name "..."` |
 | `fetch_start` | `./jh fetch --background` (`--no-scrape` to only score) |
 | `fetch_status` | `./jh fetch-status` |
+| `fetch_cancel` | `./jh fetch-cancel` |
 | `shortlist`, `pending` | `./jh shortlist`, `./jh pending` |
 | `show` | `./jh show <id>` |
 | `verdict` | `./jh verdict <id> <strong\|possible\|no> --reason "..." --unmet "..." --model <you>` |
@@ -42,6 +43,8 @@ A fetch is a background job that can take hours and goes on after this session.
 - Suggest asking again after `check_again_seconds`.
 - Results are readable during the run: scores are saved every 25 listings, so
   `shortlist` and `pending` work. Say that the ranking is still incomplete.
+- `fetch_cancel` stops it. Call it only when the user asks. Saved scores stay, and
+  a new fetch picks up what is left.
 - Ranking itself takes no time: `shortlist` sorts what is scored.
 
 ## Safety

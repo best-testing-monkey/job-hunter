@@ -57,6 +57,7 @@ def parser() -> argparse.ArgumentParser:
     fetch.add_argument("--background", action="store_true",
                        help="return at once; follow with fetch-status")
     commands.add_parser("fetch-status", help="the running or last fetch")
+    commands.add_parser("fetch-cancel", help="stop the running fetch")
     commands.add_parser("mcp-config", help="how to connect an agent")
 
     for name, text in (("shortlist", "best undecided matches"),
@@ -116,6 +117,9 @@ def main(argv: list[str] | None = None) -> None:
             return
         if args.command == "fetch-status":
             print(json.dumps(service.fetch_status(), indent=2))
+            return
+        if args.command == "fetch-cancel":
+            print(json.dumps(service.fetch_cancel(), indent=2))
             return
         if args.command == "fetch" and args.background:
             started = service.fetch_start(args.site, args.refresh, args.no_scrape)

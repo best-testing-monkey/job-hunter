@@ -17,7 +17,7 @@ CLI, MCP server and skill with `shortlist`, `pending`, `show`, `verdict` and
 | Requirement | State |
 |---|---|
 | `resume_list`, `resume_add` tools | done |
-| `fetch_start`, `fetch_status`, one fetch at a time | done |
+| `fetch_start`, `fetch_status`, `fetch_cancel`, one fetch at a time | done |
 | Asynchronous use: returns at once, stage, progress, estimate, partial results | done (see below) |
 | Skill: check the last fetch, judge, record decisions | done |
 | `./jh mcp-config` and instructions per agent | done; only Claude Code tried |
@@ -38,7 +38,8 @@ background job.
 - Scores are saved every 25 listings, in mixed order, and `shortlist` works
   during the run.
 - Ranking is not a stage: `shortlist` sorts the saved scores when asked.
-- There is no cancel tool.
+- `fetch_cancel` stops the run (SIGTERM) with its scraper or matcher, state
+  `cancelled`. Saved scores stay.
 
 ## Before each item
 

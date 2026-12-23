@@ -78,6 +78,7 @@ Then, in the browser:
 ./jh fetch                      # scrape all sites, then score only what is new
 ./jh fetch --background         # the same, returns at once
 ./jh fetch-status               # running or last fetch
+./jh fetch-cancel               # stop it; saved scores stay
 ./jh pending                    # shortlisted matches without a verdict
 ./jh shortlist --top 50         # best undecided matches, with verdicts
 ./jh show 12                    # resume, posting and verdict of one match
@@ -122,7 +123,8 @@ continues after the session ends. `fetch_start` returns at once. `fetch_status`
 (or `./jh fetch-status`) gives the stage, the progress, a rough time left for
 that stage and when to check again. Scores are saved every 25 listings, so the
 shortlist can be read while it runs. Output is in `app/instance/fetch.log`. Only
-one fetch runs at a time.
+one fetch runs at a time. `fetch_cancel` (or `./jh fetch-cancel`) stops it, keeping
+the saved scores.
 
 **What the model sees.** The resume and postings go to your agent's model
 provider. Email addresses, phone numbers, profile links and the resume's
