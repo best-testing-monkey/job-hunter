@@ -68,6 +68,42 @@ def resume_detail(resume_id):
                           travel_error=request.args.get("travel_error"))
 
 
+@bp.route("/shortlists", methods=["GET"])
+def overview_page():
+    wanted = request.args.get("verdict", "")
+    if wanted not in (*service.VERDICTS, "none"):
+        wanted = ""
+    groups = []
+    for resume, rows in service.overview(get_db()):
+        for rank, row in enumerate(rows, 1):
+            row["rank"] = rank
+        if wanted:
+            rows = [r for r in rows if (r["verdict"] or "none") == wanted]
+        groups.append((resume, rows))
+    return render_template("overview.html", groups=groups, wanted=wanted)
+
+
+@bp.route("/matches/<int:match_id>/tip", methods=["GET"])
+def tip_page(match_id):
+    conn = get_db()
+    match = db.get_match(conn, match_id)
+    if match is None:
+        abort(404)
+    try:
+        mail = service.tip(conn, match_id)
+    except service.ServiceError:
+        abort(409)
+    link = service.mailto(mail["to"], mail["subject"], mail["body"]) if mail["to"] else None
+    return render_template("tip.html", mail=mail, link=link, match=match,
+                           resume=db.get_resume(conn, match["resume_id"]))
+
+
+def _details_from_form() -> tuple[dict, str | None]:
+    """The optional owner details in the submitted form, and what is wrong with them."""
+    details = {c: request.form.get(c) for c in (*db.CONTACT_COLUMNS, "top_n")}
+    return details, service.check_details(details)
+
+
 def _render_detail(conn, resume, travel_filter, status=200, **extra):
     live_matches = []
     stale_matches = []
@@ -104,7 +140,7 @@ def shortlist_page(resume_id):
     resume = db.get_resume(conn, resume_id)
     if resume is None:
         abort(404)
-    top = max(1, min(request.args.get("top", 50, type=int), 500))
+    top = max(1, min(request.args.get("top", resume["top_n"] or 50, type=int), 500))
     wanted = request.args.get("verdict", "")
     rows = service.shortlist(conn, resume, top)
     for rank, row in enumerate(rows, 1):
@@ -221,15 +257,20 @@ def edit_resume_post(resume_id):
         abort(404)
     name = request.form["name"]
     content = request.form["content"]
+    details, error = _details_from_form()
     if not name.strip() or not content.strip():
+        error = "Resume name and content cannot be blank or whitespace only."
+    if error:
         return render_template(
             "resume_edit.html",
             resume=resume,
             name=name,
             content=content,
-            error="Resume name and content cannot be blank or whitespace only.",
+            form=request.form,
+            error=error,
         )
     db.update_resume(conn, resume_id, name, content, request.form.get("person_name"))
+    db.set_resume_details(conn, resume_id, **details)
     return redirect(url_for("main.resume_detail", resume_id=resume_id))
 
 
@@ -271,6 +312,8 @@ def update_match_status_route(match_id):
         return redirect(url_for("main.job_detail", match_id=following))
     if request.form.get("then") == "next":
         return redirect(url_for("main.shortlist_page", resume_id=match["resume_id"]))
+    if request.form.get("then") == "overview":
+        return redirect(url_for("main.overview_page"))
     return redirect(url_for("main.resume_detail", resume_id=match["resume_id"]))
 
 
@@ -303,6 +346,7 @@ def job_detail(match_id):
         resume_id=match["resume_id"],
         score=match["score"],
         status=match["status"],
+        tipped_at=match["tipped_at"],
         verdict=match["verdict"] if judged else None,
         verdict_reason=match["verdict_reason"] if judged else None,
         verdict_model=match["verdict_model"] if judged else None,
@@ -331,14 +375,19 @@ def job_screenshot(match_id):
 def register_resume_route():
     name = request.form["name"]
     content = request.form["content"]
+    details, error = _details_from_form()
     if not name.strip() or not content.strip():
+        error = "Resume name and content cannot be blank or whitespace only."
+    if error:
         return render_template(
             "resume_new.html",
             name=name,
             content=content,
-            error="Resume name and content cannot be blank or whitespace only.",
+            form=request.form,
+            error=error,
         )
     conn = get_db()
     resume_id = db.create_resume(conn, current_app.config["RESUMES_DIR"], name, content,
                                  request.form.get("person_name"))
+    db.set_resume_details(conn, resume_id, **details)
     return redirect(url_for("main.resume_detail", resume_id=resume_id))

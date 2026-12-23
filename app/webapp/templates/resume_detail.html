@@ -96,6 +96,7 @@
                                 <option value="Applied" {% if match['status'] == 'Applied' %}selected{% endif %}>Applied</option>
                                 <option value="Non-match" {% if match['status'] == 'Non-match' %}selected{% endif %}>Dismissed</option>
                                 <option value="Done" {% if match['status'] == 'Done' %}selected{% endif %}>Done</option>
+                                {% if match['status'] == 'Tipped' %}<option value="Tipped" selected>Tipped</option>{% endif %}
                             </select>
                         </form>
                     </td>

@@ -11,8 +11,11 @@ _initialised: set[str] = set()
 MATCH_TEXT_COLUMNS = (
     "resume_hash", "job_hash", "verdict", "verdict_reason", "unmet",
     "verdict_model", "verdict_at", "verdict_resume_hash", "verdict_job_hash",
-    "first_scored_at",
+    "first_scored_at", "tipped_at",
 )
+# Optional details of a resume's owner: never sent to an agent. top_n is the
+# number of matches listed for this resume.
+CONTACT_COLUMNS = ("email", "phone", "notes")
 
 
 def get_connection(db_path: str) -> sqlite3.Connection:
@@ -73,6 +76,8 @@ def init_db(conn: sqlite3.Connection) -> None:
         ("travel_mode", "travel_mode TEXT DEFAULT 'car'"),
         ("rematch_host", "rematch_host TEXT"),
         ("person_name", "person_name TEXT"),
+        *((c, f"{c} TEXT") for c in CONTACT_COLUMNS),
+        ("top_n", "top_n INTEGER"),
     ):
         if column not in existing:
             conn.execute(f"ALTER TABLE resumes ADD COLUMN {ddl}")
@@ -184,13 +189,18 @@ def get_match(conn: sqlite3.Connection, match_id: int) -> sqlite3.Row | None:
 
 
 def update_match_status(conn: sqlite3.Connection, match_id: int, status: str) -> None:
-    valid_statuses = {"New", "Non-match", "Applied", "Done"}
+    valid_statuses = {"New", "Non-match", "Applied", "Done", "Tipped"}
     if status not in valid_statuses:
         raise ValueError(f"Invalid status: {status}")
     conn.execute(
         "UPDATE matches SET status = ? WHERE id = ?",
         (status, match_id),
     )
+    if status == "Tipped":  # kept when the status later moves on
+        conn.execute(
+            "UPDATE matches SET tipped_at = ? WHERE id = ?",
+            (datetime.now(timezone.utc).isoformat(), match_id),
+        )
     conn.commit()
 
 
@@ -259,6 +269,21 @@ def update_resume(
     if row:
         file_path = row["file_path"]
         jobstore.path(file_path).write_text(content)
+
+
+def set_resume_details(conn, resume_id: int, **details) -> None:
+    """email, phone, notes and top_n. None leaves a value unchanged; an empty
+    string clears it."""
+    for column, value in details.items():
+        if column not in (*CONTACT_COLUMNS, "top_n"):
+            raise ValueError(f"Unknown resume detail: {column}")
+        if value is None:
+            continue
+        value = str(value).strip() or None
+        if column == "top_n" and value is not None:
+            value = int(value)
+        conn.execute(f"UPDATE resumes SET {column} = ? WHERE id = ?", (value, resume_id))
+    conn.commit()
 
 
 def delete_resume(

@@ -96,6 +96,8 @@ th[data-sort-key] {
 
 input[type="text"],
 input[type="number"],
+input[type="email"],
+input[type="tel"],
 textarea {
   background: var(--bg);
   color: var(--text-primary);
@@ -108,6 +110,8 @@ textarea {
 }
 
 input[type="text"]:focus,
+input[type="email"]:focus,
+input[type="tel"]:focus,
 textarea:focus {
   outline: none;
   border-color: var(--accent);
@@ -237,3 +241,8 @@ button:active {
 .verdict-strong { color: var(--accent); }
 .verdict-possible { color: var(--text-primary); }
 .verdict-no { color: var(--text-secondary); }
+#tip-body { width: 100%; }
+td form { margin: 0 0 0.25rem; }
+.shared { color: var(--accent); }
+th, td { padding-inline: 0.4rem; }
+#notes { min-height: 6rem; }

@@ -48,6 +48,11 @@ def parser() -> argparse.ArgumentParser:
     edit.add_argument("--name")
     edit.add_argument("--file")
     edit.add_argument("--person-name")
+    for action in (add, edit):
+        action.add_argument("--email", help="for tips; removed from what an agent sees")
+        action.add_argument("--phone")
+        action.add_argument("--notes")
+        action.add_argument("--top", type=int, help="matches listed for this resume")
     actions.add_parser("list")
 
     fetch = commands.add_parser("fetch", help="scrape, then score new listings")
@@ -63,11 +68,15 @@ def parser() -> argparse.ArgumentParser:
     for name, text in (("shortlist", "best undecided matches"),
                        ("pending", "shortlisted matches without a verdict")):
         command = commands.add_parser(name, help=text)
-        command.add_argument("--resume", type=int)
-        command.add_argument("--top", type=int, default=50)
+        command.add_argument("--resume", type=int, help="default: all")
+        command.add_argument("--top", type=int, help="per resume")
 
     show = commands.add_parser("show", help="resume, posting and verdict of a match")
     show.add_argument("match", type=int)
+    show.add_argument("--no-resume", action="store_true", help="leave the resume text out")
+    for name, text in (("tip-draft", "message suggesting a match to the resume's owner"),
+                       ("mark-tipped", "record that the tip was sent")):
+        commands.add_parser(name, help=text).add_argument("match", type=int)
     verdict = commands.add_parser("verdict", help="save a verdict")
     verdict.add_argument("match", type=int)
     verdict.add_argument("verdict", choices=service.VERDICTS)
@@ -84,10 +93,16 @@ def run(args, conn, resumes_dir):
     if args.command == "resume":
         if args.action == "list":
             return service.list_resumes(conn)
+        details = {"email": args.email, "phone": args.phone, "notes": args.notes,
+                   "top_n": args.top}
+        if error := service.check_details(details):
+            raise service.ServiceError(error)
         if args.action == "add":
-            return {"id": service.add_resume(
+            resume_id = service.add_resume(
                 conn, resumes_dir, args.name, path=str(Path(args.file).resolve()),
-                person_name=args.person_name)}
+                person_name=args.person_name)
+            db.set_resume_details(conn, resume_id, **details)
+            return {"id": resume_id}
         content = Path(args.file).read_text() if args.file else None
         if content is not None and not content.strip():
             raise service.ServiceError(f"{args.file} is empty")
@@ -96,12 +111,16 @@ def run(args, conn, resumes_dir):
             conn, resume["id"], args.name or resume["name"],
             content if content is not None else resume["content"], args.person_name,
         )
+        db.set_resume_details(conn, resume["id"], **details)
         return {"id": resume["id"]}
     if args.command in ("shortlist", "pending"):
-        listing = getattr(service, args.command)
-        return listing(conn, service.get_resume(conn, args.resume), args.top)
+        return service.listing(conn, args.resume, args.top, args.command == "pending")
     if args.command == "show":
-        return service.show(conn, args.match)
+        return service.show(conn, args.match, not args.no_resume)
+    if args.command == "tip-draft":
+        return service.tip_draft(conn, args.match)
+    if args.command == "mark-tipped":
+        return service.mark_tipped(conn, args.match)
     if args.command == "verdict":
         service.save_verdict(conn, args.match, args.verdict, args.reason, args.unmet, args.model)
         return {"saved": args.match}

@@ -84,6 +84,8 @@ Then, in the browser:
 ./jh show 12                    # resume, posting and verdict of one match
 ./jh verdict 12 strong --reason "..." --model <name>
 ./jh decide 12 dismiss          # or apply, reopen
+./jh tip-draft 12               # message and link for a tip
+./jh mark-tipped 12             # after you sent it
 ```
 
 The shortlist is the best 50 live matches by embedding score that you have not
@@ -94,11 +96,35 @@ Scores are recomputed when the resume or a posting changes. A verdict is shown
 only while both are unchanged. `--resume <id>` is needed when there are several
 resumes. Only one `fetch` runs at a time.
 
+### Several resumes, and tips
+
+Each resume can hold its owner's email, phone, notes and a number of matches to
+list (default 10). Set them on the resume's edit page or with
+`./jh resume add|edit --email ... --phone ... --notes ... --top 10`. All are
+optional; a tip needs the email.
+
+**Shortlists** (top of each page) shows every resume's best matches together,
+marks a posting that is listed for several people, filters on verdict and lets
+you dismiss or mark Applied for that person only.
+
+**Send tip** on a match's page prepares a mail with the title, client, location,
+link and your own note, and opens it in your mail program. The verdict is not
+included. job-hunter sends nothing: after sending, click **Mark as tipped**. The
+match then leaves the shortlist and can later be set to Applied.
+
+You are storing other people's personal data: get their agreement, also for
+sending their resume to a model provider or a remote database.
+
 ### Using an AI agent
 
 job-hunter calls no language model itself: your own agent judges, with its own
 model. The agent can add a resume, start a fetch and follow it, judge the
-shortlist and record your decisions.
+shortlist and record your decisions. With several resumes it goes through them one
+at a time, keeps verdicts and decisions per person, and drafts tips. A tip draft
+has no recipient or name: it links to the match's **Send tip** page, where you
+open the mail, and the agent marks it as tipped only after you say you sent it.
+Set `JOBHUNTER_WEB_URL` if the web app is not at `http://127.0.0.1:5000` (or
+`PORT`).
 
 **1. Connect the MCP server.** `./jh mcp-config` prints these with the real path.
 
@@ -127,8 +153,9 @@ one fetch runs at a time. `fetch_cancel` (or `./jh fetch-cancel`) stops it, keep
 the saved scores.
 
 **What the model sees.** The resume and postings go to your agent's model
-provider. Email addresses, phone numbers, profile links and the resume's
-`person_name` are replaced first. This is a filter, not a guarantee: addresses,
+provider. Email addresses, phone numbers, profile links, the resume's
+`person_name` and its stored email and phone are replaced first; stored notes are
+never sent. This is a filter, not a guarantee: addresses,
 nicknames or employer history can still identify you. Set the person's name on
 each resume, or the name is not filtered.
 

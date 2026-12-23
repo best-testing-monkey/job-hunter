@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+
+{% block content %}
+<main>
+    <h1>Shortlists</h1>
+    <p class="filters">
+        {% for value, label in [('', 'all'), ('strong', 'strong'), ('possible', 'possible'), ('no', 'no'), ('none', 'not judged')] %}
+            {% if value == wanted %}<strong>{{ label }}</strong>
+            {% else %}<a href="?verdict={{ value }}">{{ label }}</a>{% endif %}
+        {% endfor %}
+    </p>
+
+    {% for resume, rows in groups %}
+    <h2><a href="{{ url_for('main.resume_detail', resume_id=resume['id']) }}">{{ resume['name'] }}</a></h2>
+    {% if rows %}
+    <table>
+        <thead>
+            <tr><th>#</th><th>Score</th><th>Job</th><th>Location</th><th>Verdict</th><th></th></tr>
+        </thead>
+        <tbody>
+            {% for row in rows %}
+            <tr>
+                <td>{{ row.rank }}</td>
+                <td>{{ "%.2f" % row.score }}</td>
+                <td>
+                    <a href="{{ url_for('main.job_detail', match_id=row.match_id) }}">{{ row.title }}</a>
+                    {% if row.new %}<span class="new-badge">new</span>{% endif %}
+                    <br><small>{{ row.site }}</small>
+                    {% if row.also_for %}<br><small class="shared">also listed for {{ row.also_for|join(', ') }}</small>{% endif %}
+                </td>
+                <td>{{ row.location or 'N/A' }}{% if row.travel %} <small>({{ row.travel }})</small>{% endif %}</td>
+                <td>
+                    {% if row.verdict %}<strong class="verdict-{{ row.verdict }}">{{ row.verdict }}</strong>
+                        {% if row.reason %}<br><small>{{ row.reason }}</small>{% endif %}
+                    {% else %}<small>not judged</small>{% endif %}
+                </td>
+                <td>
+                    {% for value, label in [('Non-match', 'Dismiss'), ('Applied', 'Applied')] %}
+                    <form method="post" action="{{ url_for('main.update_match_status_route', match_id=row.match_id) }}">
+                        <input type="hidden" name="status" value="{{ value }}">
+                        <input type="hidden" name="then" value="overview">
+                        <button type="submit">{{ label }}</button>
+                    </form>
+                    {% endfor %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>Nothing here.</p>
+    {% endif %}
+    {% else %}
+    <p>No resumes registered yet.</p>
+    {% endfor %}
+</main>
+{% endblock %}

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block content %}
+<main>
+    <h1>Tip for {{ resume['name'] }}</h1>
+    <p><a href="{{ url_for('main.job_detail', match_id=match['id']) }}">&larr; {{ match['title'] }}</a></p>
+
+    {% if not mail.to %}
+    <p>This resume has no email address.
+        <a href="{{ url_for('main.edit_resume_get', resume_id=resume['id']) }}">Add one</a> to send a tip.</p>
+    {% else %}
+    <p>To: {{ mail.to }}<br>Subject: {{ mail.subject }}</p>
+    <label for="tip-body">Message</label>
+    <textarea id="tip-body" rows="12">{{ mail.body }}</textarea>
+    <p><a id="tip-link" class="btn-accent" href="{{ link }}">Open in mail program</a></p>
+    <p>The app sends nothing itself and cannot tell whether you sent the mail.</p>
+    <form method="post" action="{{ url_for('main.update_match_status_route', match_id=match['id']) }}">
+        <input type="hidden" name="status" value="Tipped">
+        <input type="hidden" name="then" value="next">
+        <button type="submit">Mark as tipped</button>
+    </form>
+    <script>
+    document.getElementById("tip-body").addEventListener("input", (event) => {
+        const link = document.getElementById("tip-link");
+        const body = event.target.value.replace(/\r?\n/g, "\r\n");
+        link.href = link.href.split("&body=")[0] + "&body=" + encodeURIComponent(body);
+    });
+    </script>
+    {% endif %}
+</main>
+{% endblock %}
