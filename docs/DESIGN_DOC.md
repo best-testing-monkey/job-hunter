@@ -474,3 +474,17 @@ a fetch is a background job that the agent follows.
   still scored.
 - Through the agent tools nothing changed: they neither read the contact details
   nor set `Tipped` (slice 4).
+
+## Slice 4: several resumes through an agent (2026-12)
+
+- `shortlist` and `pending` take one resume or, without `resume_id`, all of them,
+  one after the other; each row has `resume_id` and a label.
+- Matches per resume: `top`, else the resume's `top_n`, else 10 when there are
+  several resumes and 50 when there is one.
+- `resume_list` adds counts. A label that is only the person's name is shown as
+  `Resume <id>`.
+- `show(include_resume=false)` lets the agent read each resume once.
+- `tip_draft` returns no recipient and no name, and a link to
+  `/matches/<id>/tip` (`JOBHUNTER_WEB_URL`). Text the agent changes is not
+  carried over to that page; the user pastes it.
+- `mark_tipped` is a tool of its own, so `decide` cannot set `Tipped`.

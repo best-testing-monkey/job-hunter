@@ -2,6 +2,17 @@
 
 Builds on slices 2 and 3; built last. Draft for review, 2026-12-23.
 
+## Status 2026-12-23: built, verified with Claude Code
+
+| Requirement | State |
+|---|---|
+| `resume_list` with counts, no contact details | done |
+| `shortlist` and `pending` for one or all | done |
+| `tip_draft`, `mark_tipped` | done |
+| Contact details only through web app or CLI | done |
+| Skill: one resume at a time, summary per resume | done |
+| Verification with two made-up resumes | done in Claude Code; other agents not tried |
+
 ## Story
 
 From my agent: fetch once, have the top N judged for every resume, go through

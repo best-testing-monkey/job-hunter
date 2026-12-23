@@ -68,11 +68,15 @@ def parser() -> argparse.ArgumentParser:
     for name, text in (("shortlist", "best undecided matches"),
                        ("pending", "shortlisted matches without a verdict")):
         command = commands.add_parser(name, help=text)
-        command.add_argument("--resume", type=int)
-        command.add_argument("--top", type=int, default=50)
+        command.add_argument("--resume", type=int, help="default: all")
+        command.add_argument("--top", type=int, help="per resume")
 
     show = commands.add_parser("show", help="resume, posting and verdict of a match")
     show.add_argument("match", type=int)
+    show.add_argument("--no-resume", action="store_true", help="leave the resume text out")
+    for name, text in (("tip-draft", "message suggesting a match to the resume's owner"),
+                       ("mark-tipped", "record that the tip was sent")):
+        commands.add_parser(name, help=text).add_argument("match", type=int)
     verdict = commands.add_parser("verdict", help="save a verdict")
     verdict.add_argument("match", type=int)
     verdict.add_argument("verdict", choices=service.VERDICTS)
@@ -110,10 +114,13 @@ def run(args, conn, resumes_dir):
         db.set_resume_details(conn, resume["id"], **details)
         return {"id": resume["id"]}
     if args.command in ("shortlist", "pending"):
-        listing = getattr(service, args.command)
-        return listing(conn, service.get_resume(conn, args.resume), args.top)
+        return service.listing(conn, args.resume, args.top, args.command == "pending")
     if args.command == "show":
-        return service.show(conn, args.match)
+        return service.show(conn, args.match, not args.no_resume)
+    if args.command == "tip-draft":
+        return service.tip_draft(conn, args.match)
+    if args.command == "mark-tipped":
+        return service.mark_tipped(conn, args.match)
     if args.command == "verdict":
         service.save_verdict(conn, args.match, args.verdict, args.reason, args.unmet, args.model)
         return {"saved": args.match}
