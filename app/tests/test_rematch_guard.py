@@ -57,7 +57,7 @@ def test_rematch_allowed_again_after_finish(tmp_path):
         def start(self):
             self.target(*self.args)
 
-    with patch("webapp.matcher.run_embed_match", return_value=[]) as m, \
+    with patch("webapp.service.score_unranked") as m, \
          patch("threading.Thread", SyncThread):
         client.post(f"/resumes/{rid}/rematch")
         client.post(f"/resumes/{rid}/rematch")

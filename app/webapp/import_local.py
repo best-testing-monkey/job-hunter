@@ -9,12 +9,14 @@ from webapp import db
 
 _MATCH_COLUMNS = (
     "resume_id", "job_file", "title", "site", "location", "workplace",
-    "source_url", "score", "computed_at", "status", "job_posted",
+    "source_url", "score", "computed_at", "status", "job_posted", *db.MATCH_TEXT_COLUMNS,
 )
 # A newer score wins; a status the user set (anything but New) is never lost.
 _NEWER = "excluded.computed_at > matches.computed_at"
 _MERGE = ", ".join(
-    f"{c} = CASE WHEN {_NEWER} THEN excluded.{c} ELSE matches.{c} END"
+    # A verdict is never blanked by a row that has none.
+    f"{c} = COALESCE(excluded.{c}, matches.{c})" if c in db.MATCH_TEXT_COLUMNS
+    else f"{c} = CASE WHEN {_NEWER} THEN excluded.{c} ELSE matches.{c} END"
     for c in _MATCH_COLUMNS[2:] if c != "status"
 )
 
@@ -41,10 +43,11 @@ def import_local(url: str, instance_dir: str | Path, log=print) -> None:
         if new_id is None:
             new_id = remote.execute(
                 "INSERT INTO resumes (name, file_path, created_at, content, home_city, "
-                "max_travel_minutes, travel_mode) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                "max_travel_minutes, travel_mode, person_name) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                 (row["name"], f"importing-{uuid.uuid4()}", row["created_at"], content,
                  row.get("home_city"), row.get("max_travel_minutes"),
-                 row.get("travel_mode") or "car"),
+                 row.get("travel_mode") or "car", row.get("person_name")),
             ).fetchone()[0]
             existing[(row["name"], content)] = new_id
         ref = f"db://resumes/{new_id}.md"

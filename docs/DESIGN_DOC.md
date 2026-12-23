@@ -417,3 +417,42 @@ and listings, screenshots and embeddings are read from it (see the `jobstore`
 package in `job-scraper`). Without it, behaviour is unchanged.
 `resumes.rematch_host` keeps `start.sh` from clearing a rematch that another
 machine is running.
+
+## Slice 1: shortlist and agent verdicts (2026-12)
+
+- `webapp/service.py` holds the operations; the web routes, `webapp/cli.py` and
+  `webapp/mcp_server.py` call it.
+- `matches` gained `resume_hash`/`job_hash` (what the score was computed from),
+  `verdict*` with its own two hashes, and `first_scored_at`. `resumes` gained
+  `person_name`.
+- A listing is scored when it has no score or a hash differs, in batches of 25, in mixed order;
+  the matcher's `--progress` output drives the fetch status and its estimate.
+- `webapp/redact.py` filters contact details from resume text given to an agent.
+- Verdicts come from the user's agent; the app holds no model API keys.
+- Plan and later slices: `docs/PLAN-slice*.md`.
+
+## Slice 3: the flow through an agent (2026-12)
+
+`webapp/mcp_server.py` is a stdio server, started by `./jh mcp`. Scraping and
+scoring can take hours, longer than a tool call or an agent session may last, so
+a fetch is a background job that the agent follows.
+
+- `fetch_start` starts `webapp.cli fetch` in its own process session and returns
+  once that process has written its status, before it opens the database.
+- State is kept in files in `app/instance/`, so the MCP server and the CLI see
+  the same fetch: `fetch.json` (status, replaced atomically), `fetch.lock` (held
+  while a fetch runs; a status saying `running` without it means `interrupted`),
+  `fetch_history.json` (timings) and `fetch.log` (output of the last background
+  fetch).
+- Stages are `starting`, `scraping`, `embedding` and `done`. Progress comes from
+  the scraper's `sites: [...]` and per-site lines, and from the matcher's
+  `embedded i/n` lines.
+- `eta_seconds` is computed when the status is asked for, for the current stage:
+  from earlier per-site timings while scraping, from the rate so far while
+  scoring. It is null when there is nothing to base it on.
+- Each batch of scores is saved at once, so `shortlist` gives partial results.
+- `fetch_cancel` sends SIGTERM to the fetch, which stops the scraper or matcher
+  and records `cancelled`. Saved scores stay. `interrupted` is left for a fetch
+  that died without being asked to.
+- `resume_add` reads only absolute `.md`, `.markdown` or `.txt` paths, because
+  the agent chooses the path.

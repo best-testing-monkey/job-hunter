@@ -7,6 +7,12 @@ import jobstore
 
 _SQLITE_TYPES = jobstore.Database.types
 _initialised: set[str] = set()
+# resume_hash/job_hash: what the score was computed from; verdict_*: what was judged.
+MATCH_TEXT_COLUMNS = (
+    "resume_hash", "job_hash", "verdict", "verdict_reason", "unmet",
+    "verdict_model", "verdict_at", "verdict_resume_hash", "verdict_job_hash",
+    "first_scored_at",
+)
 
 
 def get_connection(db_path: str) -> sqlite3.Connection:
@@ -66,9 +72,17 @@ def init_db(conn: sqlite3.Connection) -> None:
         ("max_travel_minutes", "max_travel_minutes INTEGER"),
         ("travel_mode", "travel_mode TEXT DEFAULT 'car'"),
         ("rematch_host", "rematch_host TEXT"),
+        ("person_name", "person_name TEXT"),
     ):
         if column not in existing:
             conn.execute(f"ALTER TABLE resumes ADD COLUMN {ddl}")
+    if remote:
+        existing = conn.columns("matches")
+    else:
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(matches)")}
+    for column in MATCH_TEXT_COLUMNS:
+        if column not in existing:
+            conn.execute(f"ALTER TABLE matches ADD COLUMN {column} TEXT")
     conn.commit()
     if remote:
         _initialised.add(jobstore.database_url())
@@ -123,11 +137,13 @@ def upsert_match(
     score: float,
     computed_at: str,
     job_posted: str | None = None,
+    resume_hash: str | None = None,
+    job_hash: str | None = None,
 ) -> None:
     conn.execute(
         """
-        INSERT INTO matches (resume_id, job_file, title, site, location, workplace, source_url, score, computed_at, job_posted)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO matches (resume_id, job_file, title, site, location, workplace, source_url, score, computed_at, job_posted, resume_hash, job_hash, first_scored_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(resume_id, job_file) DO UPDATE SET
             title=excluded.title,
             site=excluded.site,
@@ -136,9 +152,11 @@ def upsert_match(
             source_url=excluded.source_url,
             score=excluded.score,
             computed_at=excluded.computed_at,
-            job_posted=excluded.job_posted
+            job_posted=excluded.job_posted,
+            resume_hash=excluded.resume_hash,
+            job_hash=excluded.job_hash
         """,
-        (resume_id, job_file, title, site, location, workplace, source_url, score, computed_at, job_posted),
+        (resume_id, job_file, title, site, location, workplace, source_url, score, computed_at, job_posted, resume_hash, job_hash, computed_at),
     )
     conn.commit()
 
@@ -176,19 +194,30 @@ def update_match_status(conn: sqlite3.Connection, match_id: int, status: str) ->
     conn.commit()
 
 
+def save_verdict(conn, match_id: int, verdict: str, reason, unmet, model,
+                 at: str, resume_hash: str, job_hash: str) -> None:
+    conn.execute(
+        "UPDATE matches SET verdict = ?, verdict_reason = ?, unmet = ?, verdict_model = ?, "
+        "verdict_at = ?, verdict_resume_hash = ?, verdict_job_hash = ? WHERE id = ?",
+        (verdict, reason, unmet, model, at, resume_hash, job_hash, match_id),
+    )
+    conn.commit()
+
+
 def create_resume(
     conn: sqlite3.Connection,
     resumes_dir: str,
     name: str,
     content: str,
+    person_name: str | None = None,
 ) -> int:
     created_at = datetime.now(timezone.utc).isoformat()
     # file_path is unique and not yet known: a throwaway value, so two
     # creators sharing a database cannot collide.
     resume_id = conn.execute(
-        "INSERT INTO resumes (name, file_path, created_at, content) VALUES (?, ?, ?, ?) "
-        "RETURNING id",
-        (name, f"new-{uuid.uuid4()}", created_at, content),
+        "INSERT INTO resumes (name, file_path, created_at, content, person_name) "
+        "VALUES (?, ?, ?, ?, ?) RETURNING id",
+        (name, f"new-{uuid.uuid4()}", created_at, content, (person_name or "").strip() or None),
     ).fetchall()[0][0]
     conn.commit()
 
@@ -211,11 +240,18 @@ def update_resume(
     resume_id: int,
     name: str,
     content: str,
+    person_name: str | None = None,
 ) -> None:
+    """person_name None leaves it unchanged; an empty string clears it."""
     conn.execute(
         "UPDATE resumes SET name = ?, content = ? WHERE id = ?",
         (name, content, resume_id),
     )
+    if person_name is not None:
+        conn.execute(
+            "UPDATE resumes SET person_name = ? WHERE id = ?",
+            (person_name.strip() or None, resume_id),
+        )
     conn.commit()
 
     cursor = conn.execute("SELECT file_path FROM resumes WHERE id = ?", (resume_id,))

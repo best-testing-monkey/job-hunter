@@ -10,6 +10,11 @@
             <input type="text" id="name" name="name" value="{{ name or '' }}" required>
         </div>
         <div>
+            <label for="person_name">Person's name:</label>
+            <input type="text" id="person_name" name="person_name" value="">
+            <small>Optional. Removed from the resume text an AI agent sees.</small>
+        </div>
+        <div>
             <label for="content">Content:</label>
             <textarea id="content" name="content" required>{{ content or '' }}</textarea>
         </div>

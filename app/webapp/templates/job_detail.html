@@ -7,7 +7,32 @@
     <p class="stale-notice" role="note">Delisted on {{ stale_since }} — this posting is no longer listed on the original site.</p>
     {% endif %}
 
+    <p><a href="{{ url_for('main.shortlist_page', resume_id=resume_id) }}">&larr; Shortlist</a></p>
+
     <table>
+        <tr>
+            <th>Score</th>
+            <td>{{ "%.2f" % score }}</td>
+        </tr>
+        <tr>
+            <th>Verdict</th>
+            <td>
+                {% if verdict %}<strong class="verdict-{{ verdict }}">{{ verdict }}</strong>
+                    {% if verdict_reason %} &mdash; {{ verdict_reason }}{% endif %}
+                    {% if verdict_model %} <small>({{ verdict_model }})</small>{% endif %}
+                {% else %}not judged{% endif %}
+            </td>
+        </tr>
+        {% if unmet %}
+        <tr>
+            <th>Unmet</th>
+            <td>{{ unmet|join(', ') }}</td>
+        </tr>
+        {% endif %}
+        <tr>
+            <th>Status</th>
+            <td>{{ 'Dismissed' if status == 'Non-match' else status }}</td>
+        </tr>
         <tr>
             <th>Site</th>
             <td>{{ site }}</td>
@@ -21,6 +46,24 @@
             <td>{{ workplace or 'N/A' }}</td>
         </tr>
     </table>
+
+    {% if not stale_since %}
+    <div class="decide">
+        {% for value, label in [('Non-match', 'Dismiss'), ('Applied', 'Applied')] if value != status %}
+        <form method="post" action="{{ url_for('main.update_match_status_route', match_id=match_id) }}">
+            <input type="hidden" name="status" value="{{ value }}">
+            <input type="hidden" name="then" value="next">
+            <button type="submit">{{ label }}</button>
+        </form>
+        {% endfor %}
+        {% if status != 'New' %}
+        <form method="post" action="{{ url_for('main.update_match_status_route', match_id=match_id) }}">
+            <input type="hidden" name="status" value="New">
+            <button type="submit">Reopen</button>
+        </form>
+        {% endif %}
+    </div>
+    {% endif %}
 
     <h2>Description</h2>
     <div class="job-description">{{ description_html|safe }}</div>

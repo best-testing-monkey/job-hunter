@@ -22,6 +22,7 @@
         <pre>{{ resume['content'] }}</pre>
     </details>
 
+    <a href="/resumes/{{ resume['id'] }}/shortlist" class="btn-accent">Shortlist</a>
     <a href="/resumes/{{ resume['id'] }}/edit">Edit</a>
 
     <form method="post" action="/resumes/{{ resume['id'] }}/rematch">
@@ -93,7 +94,7 @@
                             <select name="status" onchange="this.form.submit()">
                                 <option value="New" {% if match['status'] == 'New' %}selected{% endif %}>New</option>
                                 <option value="Applied" {% if match['status'] == 'Applied' %}selected{% endif %}>Applied</option>
-                                <option value="Non-match" {% if match['status'] == 'Non-match' %}selected{% endif %}>Non-match</option>
+                                <option value="Non-match" {% if match['status'] == 'Non-match' %}selected{% endif %}>Dismissed</option>
                                 <option value="Done" {% if match['status'] == 'Done' %}selected{% endif %}>Done</option>
                             </select>
                         </form>

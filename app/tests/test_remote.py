@@ -45,9 +45,9 @@ def test_register_rematch_and_view(url, monkeypatch):
     assert response.status_code == 302
     assert jobstore.path("db://resumes/1.md").read_text() == "I test."
 
-    monkeypatch.setattr(matcher, "run_embed_match", lambda path: [
+    monkeypatch.setattr(matcher, "run_embed_match", lambda path, job_files=None, on_progress=None: [
         {"job_file": "db://jobs/pro_act-1-tester.md", "score": 0.9}])
-    _run_rematch(1, "db://resumes/1.md", url)
+    _run_rematch(1, url)
 
     assert "Tester" in client.get("/resumes/1").get_data(as_text=True)
     assert client.get("/").status_code == 200
