@@ -111,12 +111,56 @@ def redacted(resume, text: str) -> str:
     return redact(text, resume["person_name"], resume["email"], resume["phone"])
 
 
+def label_for(resume) -> str:
+    """The resume's name without personal details; "Resume <id>" if nothing but
+    placeholders is left, so that people can still be told apart."""
+    label = redacted(resume, resume["name"])
+    left = re.sub(r"\[(?:name|email|phone|profile)\]", "", label)
+    return label if re.search(r"\w", left) else f"Resume {resume['id']}"
+
+
+def list_size(resume, resumes: int) -> int:
+    """How many matches an agent gets for a resume unless it asks otherwise."""
+    return resume["top_n"] or (TOP_PER_RESUME if resumes > 1 else 50)
+
+
 def list_resumes(conn) -> list[dict]:
-    return [
-        {"id": r["id"], "label": redacted(r, r["name"]),
-         "name_filtered": bool(r["person_name"])}
-        for r in db.list_resumes(conn)
-    ]
+    """Id, label and counts; never contact details."""
+    resumes = db.list_resumes(conn)
+    result = []
+    for resume in resumes:
+        rows = shortlist(conn, resume, list_size(resume, len(resumes)))
+        statuses = [m["status"] for m in db.get_matches(conn, resume["id"])]
+        result.append({
+            "id": resume["id"],
+            "label": label_for(resume),
+            "name_filtered": bool(resume["person_name"]),
+            "listed": len(rows),
+            "new": sum(r["new"] for r in rows),
+            "not_judged": sum(r["verdict"] is None for r in rows),
+            **{v: sum(r["verdict"] == v for r in rows) for v in VERDICTS},
+            "dismissed": statuses.count("Non-match"),
+            "applied": statuses.count("Applied"),
+            "tipped": statuses.count("Tipped"),
+        })
+    return result
+
+
+def listing(conn, resume_id: int | None = None, top: int | None = None,
+            unjudged: bool = False) -> list[dict]:
+    """The shortlist of one resume, or of all of them one after the other. Each
+    row names its resume."""
+    resumes = db.list_resumes(conn)
+    if not resumes:
+        raise ServiceError("no resume registered yet")
+    wanted = resumes if resume_id is None else [get_resume(conn, resume_id)]
+    result = []
+    for resume in wanted:
+        label = label_for(resume)
+        for row in shortlist(conn, resume, top or list_size(resume, len(resumes))):
+            if not unjudged or row["verdict"] is None:
+                result.append({"resume_id": resume["id"], "resume": label, **row})
+    return result
 
 
 def check_details(details: dict) -> str | None:
@@ -272,14 +316,14 @@ def overview(conn) -> list[tuple]:
     return lists
 
 
-def tip(conn, match_id: int) -> dict:
+def tip(conn, match_id: int, greet_by_name: bool = True) -> dict:
     """The mail suggesting a posting to the resume's owner. Without the verdict."""
     match = _match(conn, match_id)
     resume = get_resume(conn, match["resume_id"])
     if jobs.job_stale_state(match["job_file"])[0] != "live":
         raise ServiceError("this posting is no longer listed")
     info = jobs.parse_job_file(match["job_file"])
-    first = (resume["person_name"] or "").split()
+    first = (resume["person_name"] or "").split() if greet_by_name else []
     lines = [f"Hi {first[0]}," if first else "Hi,", "",
              "I saw this posting and thought of you.", "", match["title"]]
     for label, value in (("Client", info.get("client")), ("Location", match["location"]),
@@ -288,6 +332,37 @@ def tip(conn, match_id: int) -> dict:
             lines.append(f"{label}: {value}")
     return {"to": resume["email"], "subject": f"Job tip: {match['title']}",
             "body": "\n".join(lines)}
+
+
+def web_url() -> str:
+    """Where the web app is, for links handed to an agent's user."""
+    default = f"http://127.0.0.1:{os.environ.get('PORT') or 5000}"
+    return (os.environ.get("JOBHUNTER_WEB_URL") or default).rstrip("/")
+
+
+def tip_draft(conn, match_id: int) -> dict:
+    """A tip for an agent to show: no recipient and no name. The web page it
+    links to adds both."""
+    mail = tip(conn, match_id, greet_by_name=False)
+    return {
+        "match_id": match_id,
+        "resume_id": _match(conn, match_id)["resume_id"],
+        "subject": mail["subject"],
+        "message": mail["body"],
+        "open_in_browser": f"{web_url()}/matches/{match_id}/tip",
+        "has_email": bool(mail["to"]),
+    }
+
+
+def mark_tipped(conn, match_id: int) -> dict:
+    """Record that the user sent the tip. Not part of decide: only after a mail."""
+    match = _match(conn, match_id)
+    if match["status"] == "Tipped":
+        raise ServiceError(f"match {match_id} is already marked as tipped")
+    if jobs.job_stale_state(match["job_file"])[0] != "live":
+        raise ServiceError("this posting is no longer listed")
+    db.update_match_status(conn, match_id, "Tipped")
+    return {"match_id": match_id, "resume_id": match["resume_id"], "status": "Tipped"}
 
 
 def mailto(to: str, subject: str, body: str) -> str:
@@ -306,7 +381,7 @@ def _match(conn, match_id: int):
     return match
 
 
-def show(conn, match_id: int) -> dict:
+def show(conn, match_id: int, include_resume: bool = True) -> dict:
     """What an agent needs to judge one match, with contact details removed."""
     match = _match(conn, match_id)
     resume = get_resume(conn, match["resume_id"])
@@ -317,6 +392,7 @@ def show(conn, match_id: int) -> dict:
     current = verdict_is_current(match, resume_hash(resume))
     result = {
         "match_id": match_id,
+        "resume_id": resume["id"],
         "resume": redacted(resume, resume["content"]),
         "posting": posting,
         "status": match["status"],
@@ -326,6 +402,8 @@ def show(conn, match_id: int) -> dict:
     }
     if not resume["person_name"]:
         result["warning"] = "No person_name set on this resume: the name is not filtered."
+    if not include_resume:
+        del result["resume"]
     return result
 
 

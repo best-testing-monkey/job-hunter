@@ -84,6 +84,8 @@ Then, in the browser:
 ./jh show 12                    # resume, posting and verdict of one match
 ./jh verdict 12 strong --reason "..." --model <name>
 ./jh decide 12 dismiss          # or apply, reopen
+./jh tip-draft 12               # message and link for a tip
+./jh mark-tipped 12             # after you sent it
 ```
 
 The shortlist is the best 50 live matches by embedding score that you have not
@@ -117,7 +119,12 @@ sending their resume to a model provider or a remote database.
 
 job-hunter calls no language model itself: your own agent judges, with its own
 model. The agent can add a resume, start a fetch and follow it, judge the
-shortlist and record your decisions.
+shortlist and record your decisions. With several resumes it goes through them one
+at a time, keeps verdicts and decisions per person, and drafts tips. A tip draft
+has no recipient or name: it links to the match's **Send tip** page, where you
+open the mail, and the agent marks it as tipped only after you say you sent it.
+Set `JOBHUNTER_WEB_URL` if the web app is not at `http://127.0.0.1:5000` (or
+`PORT`).
 
 **1. Connect the MCP server.** `./jh mcp-config` prints these with the real path.
 
