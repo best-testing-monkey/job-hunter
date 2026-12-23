@@ -29,6 +29,10 @@ adding a second version, and note what was found in the to-do list.
 - Every verdict and decision names the match, which belongs to one resume.
 - End with a summary per resume: new, strong, decided.
 
+### Documentation
+Update the documentation in every repo touched: README, `docs/DESIGN_DOC.md`, the
+skill and this plan's status. The slice is not done before that.
+
 ## Order
 
 Tools across resumes, tip draft, skill update.

@@ -53,6 +53,10 @@ adding a second version, and note what was found in the to-do list.
 ### 5. Contact filter
 - The filter from slice 1 also replaces the stored email and phone.
 
+### 6. Documentation
+Update the documentation in every repo touched: README, `docs/DESIGN_DOC.md`, the
+skill and this plan's status. The slice is not done before that.
+
 ## Order
 
 Contact details and filter, fetch for all, index, tips.

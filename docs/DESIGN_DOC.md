@@ -430,3 +430,29 @@ machine is running.
 - `webapp/redact.py` filters contact details from resume text given to an agent.
 - Verdicts come from the user's agent; the app holds no model API keys.
 - Plan and later slices: `docs/PLAN-slice*.md`.
+
+## Slice 3: the flow through an agent (2026-12)
+
+`webapp/mcp_server.py` is a stdio server, started by `./jh mcp`. Scraping and
+scoring can take hours, longer than a tool call or an agent session may last, so
+a fetch is a background job that the agent follows.
+
+- `fetch_start` starts `webapp.cli fetch` in its own process session and returns
+  once that process has written its status, before it opens the database.
+- State is kept in files in `app/instance/`, so the MCP server and the CLI see
+  the same fetch: `fetch.json` (status, replaced atomically), `fetch.lock` (held
+  while a fetch runs; a status saying `running` without it means `interrupted`),
+  `fetch_history.json` (timings) and `fetch.log` (output of the last background
+  fetch).
+- Stages are `starting`, `scraping`, `embedding` and `done`. Progress comes from
+  the scraper's `sites: [...]` and per-site lines, and from the matcher's
+  `embedded i/n` lines.
+- `eta_seconds` is computed when the status is asked for, for the current stage:
+  from earlier per-site timings while scraping, from the rate so far while
+  scoring. It is null when there is nothing to base it on.
+- Each batch of scores is saved at once, so `shortlist` gives partial results.
+- `fetch_cancel` sends SIGTERM to the fetch, which stops the scraper or matcher
+  and records `cancelled`. Saved scores stay. `interrupted` is left for a fetch
+  that died without being asked to.
+- `resume_add` reads only absolute `.md`, `.markdown` or `.txt` paths, because
+  the agent chooses the path.

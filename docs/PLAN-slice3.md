@@ -68,6 +68,11 @@ the results, record decisions.
 - Short instructions for each agent actually used, tested there. Where an agent
   has no MCP support, the CLI and the skill text do the same.
 
+### Documentation
+Update the documentation in every repo touched: README, `docs/DESIGN_DOC.md`, the
+skill and this plan's status. The slice is not done before that.
+Done 2026-12-23.
+
 ## Order
 
 Fetch jobs, resume tools, skill loop, setup instructions.
