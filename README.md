@@ -68,8 +68,67 @@ Then, in the browser:
 1. Go to `/` and register a resume (a name + the resume text in markdown).
 2. Open the resume's page and click **Rematch**. This runs in the
    background (via `resume-matcher`'s venv) — reload the page after it
-   finishes (a full run against ~1000 postings takes a few minutes cold, or
+   finishes (only new or changed postings are scored; a cold run over ~1000 takes hours on a phone CPU,
    seconds if the embedding cache is warm) to see the scored match list.
+
+## Shortlist: run a search, then decide
+
+```bash
+./jh resume add --name "My CV" --file cv.md --person-name "Your Name"   # or use the web app
+./jh fetch                      # scrape all sites, then score only what is new
+./jh fetch --background         # the same, returns at once
+./jh fetch-status               # running or last fetch
+./jh pending                    # shortlisted matches without a verdict
+./jh shortlist --top 50         # best undecided matches, with verdicts
+./jh show 12                    # resume, posting and verdict of one match
+./jh verdict 12 strong --reason "..." --model <name>
+./jh decide 12 dismiss          # or apply, reopen
+```
+
+The shortlist is the best 50 live matches by embedding score that you have not
+dismissed or applied to, within the travel limit. In the web app, open a resume
+and click **Shortlist**; a match's page has **Dismiss** and **Applied**.
+
+Scores are recomputed when the resume or a posting changes. A verdict is shown
+only while both are unchanged. `--resume <id>` is needed when there are several
+resumes. Only one `fetch` runs at a time.
+
+### Using an AI agent
+
+job-hunter calls no language model itself: your own agent judges, with its own
+model. The agent can add a resume, start a fetch and follow it, judge the
+shortlist and record your decisions.
+
+**1. Connect the MCP server.** `./jh mcp-config` prints these with the real path.
+
+| Agent | Setup |
+|---|---|
+| Claude Code | `claude mcp add job-hunter -- /path/to/jh mcp` |
+| Kimi Code CLI | `kimi mcp add --transport stdio job-hunter -- /path/to/jh mcp` |
+| Mistral Vibe | an `[[mcp_servers]]` table in `~/.vibe/config.toml`: `name = "job-hunter"`, `transport = "stdio"`, `command = "/path/to/jh"`, `args = ["mcp"]` |
+| Others with MCP | `{"mcpServers": {"job-hunter": {"command": "/path/to/jh", "args": ["mcp"]}}}` |
+
+DeepSeek models can be used through any of these that lets you choose the model.
+
+**2. Give it the instructions** in `skills/job-hunter/SKILL.md` (the steps and the
+judging rubric). For Claude Code:
+`ln -s "$PWD/skills/job-hunter" ~/.claude/skills/job-hunter`. For other agents,
+add the file to the project instructions or ask the agent to read it.
+
+An agent with a shell and no MCP can follow the same file with the `./jh` commands.
+
+**Fetching from an agent** is asynchronous: it runs as a separate process, which
+continues after the session ends. `fetch_start` returns at once. `fetch_status`
+(or `./jh fetch-status`) gives the stage, the progress, a rough time left for
+that stage and when to check again. Scores are saved every 25 listings, so the
+shortlist can be read while it runs. Output is in `app/instance/fetch.log`. Only
+one fetch runs at a time.
+
+**What the model sees.** The resume and postings go to your agent's model
+provider. Email addresses, phone numbers, profile links and the resume's
+`person_name` are replaced first. This is a filter, not a guarantee: addresses,
+nicknames or employer history can still identify you. Set the person's name on
+each resume, or the name is not filtered.
 
 ## Tests
 

@@ -1,9 +1,8 @@
+import json
 import threading
-from datetime import datetime, timezone
 import jobstore
-from jobstore import files
 from flask import Blueprint, jsonify, send_file, render_template, g, current_app, request, redirect, url_for, abort
-from webapp import db, matcher, jobs, travel
+from webapp import db, jobs, service, travel
 
 bp = Blueprint("main", __name__)
 
@@ -99,6 +98,27 @@ def _render_detail(conn, resume, travel_filter, status=200, **extra):
     ), status
 
 
+@bp.route("/resumes/<int:resume_id>/shortlist", methods=["GET"])
+def shortlist_page(resume_id):
+    conn = get_db()
+    resume = db.get_resume(conn, resume_id)
+    if resume is None:
+        abort(404)
+    top = max(1, min(request.args.get("top", 50, type=int), 500))
+    wanted = request.args.get("verdict", "")
+    rows = service.shortlist(conn, resume, top)
+    for rank, row in enumerate(rows, 1):
+        row["rank"] = rank
+    counts = {v: sum(r["verdict"] == v for r in rows) for v in service.VERDICTS}
+    counts["none"] = sum(r["verdict"] is None for r in rows)
+    if wanted in counts:
+        rows = [r for r in rows if (r["verdict"] or "none") == wanted]
+    else:
+        wanted = ""
+    return render_template("shortlist.html", resume=resume, rows=rows, top=top,
+                           wanted=wanted, counts=counts)
+
+
 @bp.route("/resumes/<int:resume_id>/travel", methods=["POST"])
 def save_travel_settings(resume_id):
     conn = get_db()
@@ -135,37 +155,15 @@ _ACTIVE_REMATCHES: set[int] = set()
 _ACTIVE_LOCK = threading.Lock()
 
 
-def _run_rematch(resume_id: int, resume_file_path: str, db_path: str) -> None:
+def _run_rematch(resume_id: int, db_path: str) -> None:
     conn = db.get_connection(db_path)
     try:
-        results = matcher.run_embed_match(resume_file_path)
-        if jobstore.is_remote():
-            files.prefetch("jobs")  # one bulk read instead of one per match
-        for result in results:
-            job_file = result["job_file"]
-            score = result["score"]
-            job_info = jobs.parse_job_file(job_file)
-            site = jobs.site_name_for(job_file)
-            computed_at = datetime.now(timezone.utc).isoformat()
-            db.upsert_match(
-                conn,
-                resume_id=resume_id,
-                job_file=job_file,
-                title=job_info.get("title"),
-                site=site,
-                location=job_info.get("location"),
-                workplace=job_info.get("workplace"),
-                source_url=job_info.get("source"),
-                score=score,
-                computed_at=computed_at,
-                job_posted=job_info.get("posted"),
-            )
+        service.score_unranked(conn, db.get_resume(conn, resume_id))
     finally:
         with _ACTIVE_LOCK:
             _ACTIVE_REMATCHES.discard(resume_id)
         db.set_rematch_running(conn, resume_id, False)
         if isinstance(conn, jobstore.Database):
-            files.forget()
             jobstore.release()
         else:
             conn.close()
@@ -185,7 +183,7 @@ def rematch_resume(resume_id):
     try:
         thread = threading.Thread(
             target=_run_rematch,
-            args=(resume_id, resume["file_path"], current_app.config["DATABASE"]),
+            args=(resume_id, current_app.config["DATABASE"]),
             daemon=True,
         )
         thread.start()
@@ -231,7 +229,7 @@ def edit_resume_post(resume_id):
             content=content,
             error="Resume name and content cannot be blank or whitespace only.",
         )
-    db.update_resume(conn, resume_id, name, content)
+    db.update_resume(conn, resume_id, name, content, request.form.get("person_name"))
     return redirect(url_for("main.resume_detail", resume_id=resume_id))
 
 
@@ -257,10 +255,22 @@ def update_match_status_route(match_id):
     if state == "stale":
         abort(409)
     status = request.form["status"]
+    following = None
+    if request.form.get("then") == "next":
+        # Looked up before the change: afterwards this match has left the list.
+        resume = db.get_resume(conn, match["resume_id"])
+        ids = [r["match_id"] for r in service.shortlist(conn, resume)]
+        if match_id in ids:
+            rest = ids[ids.index(match_id) + 1:] or ids[:ids.index(match_id)]
+            following = rest[0] if rest else None
     try:
         db.update_match_status(conn, match_id, status)
     except ValueError:
         abort(400)
+    if following is not None:
+        return redirect(url_for("main.job_detail", match_id=following))
+    if request.form.get("then") == "next":
+        return redirect(url_for("main.shortlist_page", resume_id=match["resume_id"]))
     return redirect(url_for("main.resume_detail", resume_id=match["resume_id"]))
 
 
@@ -278,6 +288,8 @@ def job_detail(match_id):
     description = jobs.get_job_description(match["job_file"])
     description_html = jobs.render_description_html(description)
     source_url = job_info.get("source") or match["source_url"]
+    resume = db.get_resume(conn, match["resume_id"])
+    judged = service.verdict_is_current(match, service.resume_hash(resume))
 
     return render_template(
         "job_detail.html",
@@ -288,6 +300,13 @@ def job_detail(match_id):
         source=source_url,
         description_html=description_html,
         match_id=match_id,
+        resume_id=match["resume_id"],
+        score=match["score"],
+        status=match["status"],
+        verdict=match["verdict"] if judged else None,
+        verdict_reason=match["verdict_reason"] if judged else None,
+        verdict_model=match["verdict_model"] if judged else None,
+        unmet=json.loads(match["unmet"] or "[]") if judged else [],
         stale_since=since.isoformat() if state == "stale" else None,
         has_screenshot=jobs.screenshot_path_for(match["job_file"]) is not None,
     )
@@ -320,5 +339,6 @@ def register_resume_route():
             error="Resume name and content cannot be blank or whitespace only.",
         )
     conn = get_db()
-    resume_id = db.create_resume(conn, current_app.config["RESUMES_DIR"], name, content)
+    resume_id = db.create_resume(conn, current_app.config["RESUMES_DIR"], name, content,
+                                 request.form.get("person_name"))
     return redirect(url_for("main.resume_detail", resume_id=resume_id))

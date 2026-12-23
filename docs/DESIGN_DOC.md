@@ -417,3 +417,16 @@ and listings, screenshots and embeddings are read from it (see the `jobstore`
 package in `job-scraper`). Without it, behaviour is unchanged.
 `resumes.rematch_host` keeps `start.sh` from clearing a rematch that another
 machine is running.
+
+## Slice 1: shortlist and agent verdicts (2026-12)
+
+- `webapp/service.py` holds the operations; the web routes, `webapp/cli.py` and
+  `webapp/mcp_server.py` call it.
+- `matches` gained `resume_hash`/`job_hash` (what the score was computed from),
+  `verdict*` with its own two hashes, and `first_scored_at`. `resumes` gained
+  `person_name`.
+- A listing is scored when it has no score or a hash differs, in batches of 25, in mixed order;
+  the matcher's `--progress` output drives the fetch status and its estimate.
+- `webapp/redact.py` filters contact details from resume text given to an agent.
+- Verdicts come from the user's agent; the app holds no model API keys.
+- Plan and later slices: `docs/PLAN-slice*.md`.

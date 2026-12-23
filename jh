@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# job-hunter for agents and the shell:
+#   ./jh <command> ...   command line (see ./jh --help)
+#   ./jh mcp             MCP server over stdio
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+export PATH="$HOME/.local/bin:$PATH"
+if [[ -f "$ROOT/.env" ]]; then set -a; . "$ROOT/.env"; set +a; fi
+if [[ "${1:-}" == mcp ]]; then module=webapp.mcp_server; shift; else module=webapp.cli; fi
+exec uv run -q --project "$ROOT/app" --directory "$ROOT/app" python -m "$module" "$@"

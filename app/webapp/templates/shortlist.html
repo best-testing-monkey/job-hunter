@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+
+{% block content %}
+<main>
+    <h1>Shortlist &mdash; {{ resume['name'] }}</h1>
+    <p><a href="{{ url_for('main.resume_detail', resume_id=resume['id']) }}">&larr; All matches</a></p>
+
+    <p class="filters">
+        {% for value, label in [('', 'all'), ('strong', 'strong'), ('possible', 'possible'), ('no', 'no'), ('none', 'not judged')] %}
+            {% if value == wanted %}<strong>{{ label }}</strong>
+            {% else %}<a href="?top={{ top }}&amp;verdict={{ value }}">{{ label }}</a>{% endif %}
+            {% if value %}({{ counts[value] }}){% endif %}
+        {% endfor %}
+    </p>
+
+    {% if rows %}
+    <table>
+        <thead>
+            <tr><th>#</th><th>Score</th><th>Job</th><th>Location</th><th>Verdict</th></tr>
+        </thead>
+        <tbody>
+            {% for row in rows %}
+            <tr>
+                <td>{{ row.rank }}</td>
+                <td>{{ "%.2f" % row.score }}</td>
+                <td>
+                    <a href="{{ url_for('main.job_detail', match_id=row.match_id) }}">{{ row.title }}</a>
+                    {% if row.new %}<span class="new-badge">new</span>{% endif %}
+                    <br><small>{{ row.site }}</small>
+                </td>
+                <td>{{ row.location or 'N/A' }}{% if row.travel %} <small>({{ row.travel }})</small>{% endif %}</td>
+                <td>
+                    {% if row.verdict %}<strong class="verdict-{{ row.verdict }}">{{ row.verdict }}</strong>
+                        {% if row.reason %}<br><small>{{ row.reason }}</small>{% endif %}
+                    {% else %}<small>not judged</small>{% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>Nothing here. Fetch listings (<code>./jh fetch</code>) or choose another filter.</p>
+    {% endif %}
+</main>
+{% endblock %}

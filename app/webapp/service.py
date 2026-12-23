@@ -1,0 +1,503 @@
+"""The slice 1 operations, shared by the web app, command line and MCP server."""
+
+import contextlib
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import jobstore
+from jobstore import files
+
+from webapp import db, jobs, matcher, travel
+from webapp.redact import redact
+
+INSTANCE = Path(__file__).resolve().parents[1] / "instance"
+SCRAPER_DIR = Path(__file__).resolve().parents[2] / "scraper"
+BATCH = 25  # scores are saved, and can be read, after each batch
+NEW_FOR = timedelta(days=2)  # how long a listing is marked new
+VERDICTS = ("strong", "possible", "no")
+DECISIONS = {"dismiss": "Non-match", "apply": "Applied", "reopen": "New"}
+
+
+class ServiceError(Exception):
+    """A request that cannot be carried out; the message is for the user."""
+
+
+def open_database():
+    """(connection, resumes directory) for the configured storage."""
+    INSTANCE.mkdir(exist_ok=True)
+    url = jobstore.database_url()
+    if url:
+        from webapp.import_local import import_local
+
+        import_local(url, INSTANCE, log=lambda m: print(m, file=sys.stderr))
+        target, resumes_dir = url, "db://resumes"
+    else:
+        target, resumes_dir = str(INSTANCE / "matches.db"), str(INSTANCE / "resumes")
+    conn = db.get_connection(target)
+    db.init_db(conn)
+    return conn, resumes_dir
+
+
+@contextlib.contextmanager
+def _lock(name: str, wait: bool = True):
+    """One holder at a time on this machine, across processes and threads."""
+    INSTANCE.mkdir(exist_ok=True)
+    with open(INSTANCE / f"{name}.lock", "w") as handle:
+        deadline = time.monotonic() + 1  # fetch_status holds it for an instant
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise ServiceError(f"another {name} is already running") from None
+                time.sleep(0.05)
+        yield
+
+
+def job_files() -> list[str]:
+    if jobstore.is_remote():
+        return sorted(str(p) for p in jobstore.path("db://jobs").glob("*.md"))
+    return sorted(glob.glob(matcher.DEFAULT_JOBS_GLOB))
+
+
+def resume_hash(resume) -> str:
+    return hashlib.sha1((resume["content"] or "").encode()).hexdigest()
+
+
+def job_hash(job_file: str) -> str | None:
+    """Of the posting itself: the scraper's stale and screenshot lines do not
+    make it a different posting."""
+    try:
+        text = jobstore.path(job_file).read_text()
+    except OSError:
+        return None
+    kept = [l for l in text.split("\n") if not l.startswith(("- Stale since:", "- Screenshot:"))]
+    return hashlib.sha1("\n".join(kept).encode()).hexdigest()
+
+
+def get_resume(conn, resume_id: int | None = None):
+    """The given resume, or the only one there is."""
+    if resume_id is None:
+        resumes = db.list_resumes(conn)
+        if len(resumes) != 1:
+            raise ServiceError(
+                "no resume registered yet" if not resumes
+                else "several resumes: say which one (resume id)"
+            )
+        return resumes[0]
+    resume = db.get_resume(conn, resume_id)
+    if resume is None:
+        raise ServiceError(f"no resume {resume_id}")
+    return resume
+
+
+def list_resumes(conn) -> list[dict]:
+    return [
+        {"id": r["id"], "label": redact(r["name"], r["person_name"]),
+         "name_filtered": bool(r["person_name"])}
+        for r in db.list_resumes(conn)
+    ]
+
+
+def add_resume(conn, resumes_dir: str, name: str, content: str | None = None,
+               path: str | None = None, person_name: str | None = None) -> int:
+    """Register a resume from its text or from a markdown/text file."""
+    if bool(content) == bool(path):
+        raise ServiceError("give either the resume text or a path to it")
+    if path:
+        file = Path(path).expanduser()
+        # An agent chooses the path: only documents, never keys or settings.
+        if not file.is_absolute() or file.suffix.lower() not in (".md", ".markdown", ".txt"):
+            raise ServiceError("path must be an absolute path to a .md or .txt file")
+        try:
+            content = file.read_text()
+        except (OSError, UnicodeDecodeError):
+            raise ServiceError(f"cannot read {path} as text") from None
+    if not name.strip() or not content.strip():
+        raise ServiceError("name and resume text cannot be blank")
+    for resume in db.list_resumes(conn):
+        if resume["content"] == content:
+            raise ServiceError(f"this resume is already registered as {resume['id']}")
+    return db.create_resume(conn, resumes_dir, name, content, person_name)
+
+
+def score_unranked(conn, resume, progress=lambda message: None,
+                   on_embedded=lambda done, total: None) -> int:
+    """Embedding-score the live listings that have no current score for this
+    resume. Returns how many were scored."""
+    with _lock("scoring"):
+        if jobstore.is_remote():
+            files.prefetch("jobs")
+        try:
+            digest = resume_hash(resume)
+            scored = {
+                m["job_file"]: (m["resume_hash"], m["job_hash"])
+                for m in db.get_matches(conn, resume["id"])
+            }
+            state_of = jobs.stale_checker()
+            todo = {}
+            for job_file in job_files():
+                current = (digest, job_hash(job_file))
+                if state_of(job_file)[0] == "live" and scored.get(job_file) != current:
+                    todo[job_file] = current
+            names = list(todo)
+            # Mixed order: early results cover every site, and the rate seen so
+            # far (cached listings are instant) predicts the rest.
+            random.Random(0).shuffle(names)
+            on_embedded(0, len(names))
+            for start in range(0, len(names), BATCH):
+                batch = names[start:start + BATCH]
+                progress(f"scoring {start + 1}-{start + len(batch)} of {len(names)}")
+                results = matcher.run_embed_match(
+                    resume["file_path"], job_files=batch,
+                    on_progress=lambda i, n: on_embedded(start + i, len(names)),
+                )
+                for result in results:
+                    _store_score(conn, resume["id"], result, todo, digest)
+            return len(names)
+        finally:
+            if jobstore.is_remote():
+                files.forget()
+
+
+def _store_score(conn, resume_id, result, todo, digest) -> None:
+    job_file = result["job_file"]
+    info = jobs.parse_job_file(job_file)
+    db.upsert_match(
+        conn,
+        resume_id=resume_id,
+        job_file=job_file,
+        title=info.get("title"),
+        site=jobs.site_name_for(job_file),
+        location=info.get("location"),
+        workplace=info.get("workplace"),
+        source_url=info.get("source"),
+        score=result["score"],
+        computed_at=datetime.now(timezone.utc).isoformat(),
+        job_posted=info.get("posted"),
+        resume_hash=digest,
+        job_hash=todo[job_file][1] if job_file in todo else job_hash(job_file),
+    )
+
+
+def verdict_is_current(match, digest: str) -> bool:
+    return (
+        match["verdict"] is not None
+        and match["verdict_resume_hash"] == digest
+        and match["verdict_job_hash"] == job_hash(match["job_file"])
+    )
+
+
+def shortlist(conn, resume, top: int = 50, travel_filter: bool = True) -> list[dict]:
+    """The best `top` live, undecided matches within the travel limit."""
+    state_of = jobs.stale_checker()
+    existing = set(job_files())
+    live = [
+        m for m in db.get_matches(conn, resume["id"])
+        if m["status"] == "New" and m["job_file"] in existing
+        and state_of(m["job_file"])[0] == "live"
+    ]
+    rows, _, _ = travel.apply_travel(resume, live, travel_filter)
+    digest = resume_hash(resume)
+    new_since = (datetime.now(timezone.utc) - NEW_FOR).isoformat()
+    result = []
+    for match, info in rows[:top]:
+        current = verdict_is_current(match, digest)
+        result.append({
+            "match_id": match["id"],
+            "score": round(match["score"], 4),
+            "title": match["title"],
+            "site": match["site"],
+            "location": match["location"],
+            "travel": info["label"] if info else None,
+            "url": match["source_url"],
+            "new": (match["first_scored_at"] or "") > new_since,
+            "verdict": match["verdict"] if current else None,
+            "reason": match["verdict_reason"] if current else None,
+        })
+    return result
+
+
+def pending(conn, resume, top: int = 50) -> list[dict]:
+    return [m for m in shortlist(conn, resume, top) if m["verdict"] is None]
+
+
+def _match(conn, match_id: int):
+    match = db.get_match(conn, match_id)
+    if match is None:
+        raise ServiceError(f"no match {match_id}")
+    return match
+
+
+def show(conn, match_id: int) -> dict:
+    """What an agent needs to judge one match, with contact details removed."""
+    match = _match(conn, match_id)
+    resume = get_resume(conn, match["resume_id"])
+    try:
+        posting = jobstore.path(match["job_file"]).read_text()
+    except OSError:
+        raise ServiceError(f"the posting of match {match_id} no longer exists") from None
+    current = verdict_is_current(match, resume_hash(resume))
+    result = {
+        "match_id": match_id,
+        "resume": redact(resume["content"], resume["person_name"]),
+        "posting": posting,
+        "status": match["status"],
+        "verdict": match["verdict"] if current else None,
+        "reason": match["verdict_reason"] if current else None,
+        "unmet": json.loads(match["unmet"] or "[]") if current else [],
+    }
+    if not resume["person_name"]:
+        result["warning"] = "No person_name set on this resume: the name is not filtered."
+    return result
+
+
+def save_verdict(conn, match_id: int, verdict: str, reason: str | None = None,
+                 unmet: list[str] | None = None, model: str | None = None) -> None:
+    if verdict not in VERDICTS:
+        raise ServiceError(f"verdict must be one of: {', '.join(VERDICTS)}")
+    match = _match(conn, match_id)
+    resume = get_resume(conn, match["resume_id"])
+    digest = job_hash(match["job_file"])
+    if digest is None:
+        raise ServiceError(f"the posting of match {match_id} no longer exists")
+    db.save_verdict(
+        conn, match_id, verdict, " ".join(reason.split()) if reason else None,
+        json.dumps(unmet) if unmet else None, model,
+        datetime.now(timezone.utc).isoformat(), resume_hash(resume), digest,
+    )
+
+
+def decide(conn, match_id: int, decision: str) -> str:
+    if decision not in DECISIONS:
+        raise ServiceError(f"decision must be one of: {', '.join(DECISIONS)}")
+    match = _match(conn, match_id)
+    if jobs.job_stale_state(match["job_file"])[0] != "live":
+        raise ServiceError("this posting is no longer listed")
+    db.update_match_status(conn, match_id, DECISIONS[decision])
+    return DECISIONS[decision]
+
+
+def scrape(sites: list[str], refresh: bool = False, on_site=lambda site, counters: None,
+           on_plan=lambda sites: None) -> bool:
+    """Run the scraper; its output goes to stderr. False if a site failed."""
+    uv = shutil.which("uv") or os.path.expanduser("~/.local/bin/uv")
+    command = [uv, "run", "python", "-m", "job_scraper", "scrape"]
+    for site in sites:
+        command += ["--site", site]
+    if refresh:
+        command.append("--refresh")
+    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    with subprocess.Popen(command, cwd=SCRAPER_DIR, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, text=True) as process:
+        for line in process.stdout:
+            print(line, end="", file=sys.stderr, flush=True)
+            # "sites: [planned]" first, then "<site>: {counters}" as each ends
+            site, _, value = line.partition(": ")
+            with contextlib.suppress(ValueError):
+                if site == "sites" and value.startswith("["):
+                    on_plan(json.loads(value))
+                elif value.startswith("{"):
+                    on_site(site, json.loads(value))
+    return process.returncode == 0
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _write_json(name: str, value: dict) -> None:
+    INSTANCE.mkdir(exist_ok=True)
+    temporary = INSTANCE / f"{name}.tmp"
+    temporary.write_text(json.dumps(value))
+    temporary.replace(INSTANCE / name)  # a reader never sees half a file
+
+
+def _write_status(status: dict) -> None:
+    _write_json("fetch.json", status)
+
+
+def _history() -> dict:
+    """Timings of earlier fetches on this machine, for the estimates."""
+    try:
+        return json.loads((INSTANCE / "fetch_history.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _since(moment: str) -> float:
+    return (datetime.now(timezone.utc) - datetime.fromisoformat(moment)).total_seconds()
+
+
+def _estimate(status: dict) -> dict:
+    """Time left in the current stage, worked out at the moment of asking."""
+    history = _history()
+    eta, note = None, "no estimate yet"
+    if status.get("stage") == "scraping" and status.get("sites_planned"):
+        left = [s for s in status["sites_planned"] if s not in status["sites"]]
+        times = history.get("site_seconds", {})
+        timed = [times[s] for s in left if s in times]
+        status["sites_progress"] = {
+            "done": len(status["sites_planned"]) - len(left),
+            "total": len(status["sites_planned"]),
+            "current": left[0] if left else None,
+        }
+        if timed:
+            eta = max(sum(timed) - _since(status["site_started_at"]), 0)
+            unknown = len(left) - len(timed)
+            note = "scraping only; scoring follows and is estimated once it starts"
+            if unknown:
+                note = f"at least: {unknown} site(s) never timed here. " + note
+        else:
+            note = "no estimate: these sites have not been timed on this machine"
+    elif status.get("stage") == "embedding" and status.get("embedding"):
+        done, total = status["embedding"]["done"], status["embedding"]["total"]
+        rate = history.get("seconds_per_listing")
+        if done >= 3:
+            eta = _since(status["stage_started_at"]) / done * (total - done)
+            note = "rough, from the rate so far; this resume only"
+        elif rate:
+            eta = rate * (total - done)
+            note = "rough, from the last fetch; this resume only"
+        else:
+            note = "no estimate until a few listings are scored"
+    return {
+        "eta_seconds": None if eta is None else round(eta),
+        "eta_note": note,
+        # A quarter of what is left, between one and thirty minutes.
+        "check_again_seconds": 120 if eta is None else round(min(max(eta / 4, 60), 1800)),
+    }
+
+
+def fetch_status() -> dict:
+    """The running or last fetch, whoever started it."""
+    try:
+        status = json.loads((INSTANCE / "fetch.json").read_text())
+    except (OSError, ValueError):
+        return {"state": "never"}
+    if status["state"] == "running":
+        with open(INSTANCE / "fetch.lock", "a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                status["state"] = "interrupted"  # nothing holds the lock
+            except BlockingIOError:
+                pass
+    if status["state"] == "running" and "started_at" in status:
+        status["elapsed_seconds"] = round(_since(status["started_at"]))
+        status.update(_estimate(status))
+        status["results"] = "shortlist and pending already give what has been saved"
+    return status
+
+
+def fetch(conn=None, sites: list[str] | None = None, refresh: bool = False,
+          skip_scrape: bool = False, progress=lambda message: None) -> dict:
+    """Scrape, then score what is new for every resume."""
+    with _lock("fetch", wait=False):
+        status = {"state": "running", "pid": os.getpid(), "started_at": _now(),
+                  "stage": "starting", "stage_started_at": _now(), "scrape_ok": None,
+                  "sites_planned": [], "sites": {}, "embedding": None,
+                  "scored": {}, "errors": {}}
+        _write_status(status)  # before the database, which can be slow to open
+        history = _history()
+
+        def stage(name, message):
+            if status["stage"] != name:
+                status.update(stage=name, stage_started_at=_now())
+            _write_status(status)
+            progress(message)
+
+        def planned(site_ids):
+            status.update(sites_planned=site_ids, site_started_at=_now())
+            _write_status(status)
+
+        def site_done(site, counters):
+            status["sites"][site] = {
+                k: counters[k] for k in ("seen", "known", "written", "error") if k in counters
+            }
+            if "site_started_at" in status:
+                if "error" not in counters:
+                    history.setdefault("site_seconds", {})[site] = round(
+                        _since(status["site_started_at"]), 1)
+                    _write_json("fetch_history.json", history)
+                status["site_started_at"] = _now()
+            _write_status(status)
+
+        try:
+            if conn is None:
+                conn, _ = open_database()
+            if not skip_scrape:
+                stage("scraping", "scraping")
+                status["scrape_ok"] = scrape(sites or ["all"], refresh,
+                                             on_site=site_done, on_plan=planned)
+            resumes = db.list_resumes(conn)
+            for number, resume in enumerate(resumes, 1):
+                def embedded(done, total, number=number, resume=resume):
+                    status["embedding"] = {
+                        "resume_id": resume["id"], "resume": number,
+                        "resumes": len(resumes), "done": done, "total": total,
+                    }
+                    if total and done == 0:
+                        status["stage_started_at"] = _now()
+                    stage("embedding", f"resume {number}/{len(resumes)}: {done}/{total} scored")
+                    if done == total and total >= 20:
+                        history["seconds_per_listing"] = round(
+                            _since(status["stage_started_at"]) / total, 2)
+                        _write_json("fetch_history.json", history)
+
+                try:
+                    status["scored"][resume["id"]] = score_unranked(
+                        conn, resume, progress, embedded)
+                except (subprocess.CalledProcessError, OSError) as exc:
+                    status["errors"][resume["id"]] = str(exc)
+            status.update(state="finished", stage="done")
+        except BaseException as exc:
+            status.update(state="failed", error=f"{type(exc).__name__}: {exc}")
+            raise
+        finally:
+            status["finished_at"] = _now()
+            _write_status(status)
+        return {k: status[k] for k in ("scrape_ok", "scored", "errors")}
+
+
+def fetch_command(sites, refresh, skip_scrape) -> list[str]:
+    command = [sys.executable, "-m", "webapp.cli", "fetch"]
+    for site in sites or []:
+        command += ["--site", site]
+    return command + ["--refresh"] * refresh + ["--no-scrape"] * skip_scrape
+
+
+def fetch_start(sites: list[str] | None = None, refresh: bool = False,
+                skip_scrape: bool = False) -> dict:
+    """Start a fetch that outlives the caller and return its first status."""
+    if fetch_status()["state"] == "running":
+        raise ServiceError("a fetch is already running")
+    INSTANCE.mkdir(exist_ok=True)
+    with open(INSTANCE / "fetch.log", "w") as log:
+        process = subprocess.Popen(
+            fetch_command(sites, refresh, skip_scrape), cwd=Path(__file__).resolve().parents[1],
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            start_new_session=True,  # survives the end of the agent's session
+        )
+    threading.Thread(target=process.wait, daemon=True).start()  # no zombie
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        status = fetch_status()
+        if status.get("pid") == process.pid:
+            return status
+        if process.poll() is not None:
+            tail = (INSTANCE / "fetch.log").read_text().strip().split("\n")[-3:]
+            raise ServiceError("the fetch did not start: " + " | ".join(tail))
+        time.sleep(0.2)
+    return {"state": "starting", "pid": process.pid}
