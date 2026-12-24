@@ -1,5 +1,53 @@
 # job-hunter app — design doc
 
+## Current state
+
+The sections from "Problem" to "Dashboard, match workflow, and job detail" are
+the designs of the first three web slices, kept as history. Their file layout,
+data model, routes and non-goals are partly out of date. This section and the
+sections from "Visual design tokens" on describe the app now, except
+"Verification", which belongs to the first web slice.
+
+### Layout (`app/webapp/`)
+
+| File | Role |
+|---|---|
+| `service.py` | operations shared by the web app, CLI and MCP server |
+| `routes.py`, `templates/`, `static/` | Flask web app |
+| `cli.py` | command line, run as `./jh` |
+| `mcp_server.py` | stdio MCP server, run as `./jh mcp` |
+| `db.py` | schema, upgrades and queries |
+| `jobs.py`, `travel.py` | reading listings, travel limit |
+| `matcher.py` | runs `job_matcher.py` as a subprocess |
+| `redact.py` | removes contact details from resume text given to an agent |
+| `import_local.py`, `admin.py` | remote database import, `start.sh` helpers |
+
+### Data model
+
+Local SQLite `app/matches.db`, or a remote database.
+
+- `resumes`: `id`, `name`, `file_path`, `created_at`, `content`,
+  `rematch_running`, `rematch_host`, `home_city`, `max_travel_minutes`,
+  `travel_mode`, `person_name`, `email`, `phone`, `notes`, `top_n`.
+- `matches`, unique per resume and listing: `id`, `resume_id`, `job_file`,
+  `title`, `site`, `location`, `workplace`, `source_url`, `score`,
+  `computed_at`, `status`, `job_posted`, `resume_hash`, `job_hash`,
+  `first_scored_at`, `tipped_at`, and the verdict: `verdict`, `verdict_reason`,
+  `unmet`, `verdict_model`, `verdict_at`, `verdict_resume_hash`,
+  `verdict_job_hash`.
+
+### Pages
+
+| Path | Page |
+|---|---|
+| `/` | resumes |
+| `/resumes/new`, `/resumes/<id>/edit` | add or edit a resume |
+| `/resumes/<id>` | all matches of a resume |
+| `/resumes/<id>/shortlist` | shortlist of a resume |
+| `/shortlists` | shortlists of all resumes |
+| `/jobs/<match_id>` | one match, with verdict and buttons |
+| `/matches/<match_id>/tip` | send a tip |
+
 ## Problem
 
 Matching a resume against scraped jobs today is a manual CLI workflow:

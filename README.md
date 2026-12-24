@@ -171,9 +171,13 @@ The remote-database tests use SQLite, and also real servers when
 
 ## Project docs
 
-- `docs/DESIGN_DOC.md` — architecture, data model, visual design tokens.
-- `docs/todo.md` / `docs/tickets/` — the story breakdown this first slice
-  was built from (`/breakdown` + `/run-stories`).
+- `docs/DESIGN_DOC.md` — current layout, data model and pages, visual design
+  tokens, and the history of how the app grew.
+- `docs/PLAN-slice1.md` to `PLAN-slice4.md`, with `docs/todo-slice*.md` — the
+  shortlist and agent work: stories, decisions and what was checked.
+- `skills/job-hunter/SKILL.md` — instructions and judging rubric for an agent.
+- `docs/todo.md` / `docs/tickets/` — the story breakdown of the earlier web app
+  and scraper work (`/breakdown` + `/run-stories`).
 
 ## Remote database (optional)
 

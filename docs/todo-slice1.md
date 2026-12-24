@@ -28,7 +28,7 @@ finding here.
 
 ## Finish
 - [x] 13. READMEs and design doc
-- [ ] 14. Verification run from the plan, on a copy of the data
+- [x] 14. Verification run from the plan, on a copy of the data
 
 ## Findings
 
@@ -53,3 +53,7 @@ finding here.
   Command line and MCP checked with a made-up resume. Still open: judging with a
   real agent; the new columns against a real Postgres or libSQL server (those
   tests were skipped).
+- 14, completed 2026-12-23: a Claude Code session on an isolated copy judged 3
+  matches and dismissed one (the plan said 5). The new columns, the upgrade of a
+  database made by older code and the full flow were checked against local
+  Postgres and libSQL servers. A hosted database over a real network was not tried.
