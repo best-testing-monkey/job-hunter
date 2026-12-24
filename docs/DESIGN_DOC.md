@@ -560,3 +560,13 @@ caller treats as not live: no lists, scoring, decisions or tips. Only
 list such matches, labelled. In a remote database `files.expired` holds the value
 so that lists need one query. The line is left out of `job_hash`, so a verdict
 stays current.
+
+## Status check (2026-12)
+
+Agents were opening posting pages themselves, so the server instructions forbid
+it and `status_check_start` offers the check instead. It is a fetch with
+`check_only`: same lock, status file, progress and cancel (`kind` tells them
+apart), running `job_scraper check`. Runs are not limited; only the recheck of
+one posting is, to once per 24 hours, by scrapes and status checks together. A
+failed check does not count. A run is failed when it stops early or every site
+fails.

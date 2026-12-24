@@ -28,7 +28,10 @@ server = MCPServer(
         "Call decide only when the user asks for it, and mark_tipped only after "
         "they say a tip was sent. A match belongs to one resume: never mix people up. "
         "Fetching is asynchronous and can take hours: fetch_start returns at once. "
-        "Do not wait for it; tell the user the estimate and check fetch_status later."
+        "Do not wait for it; tell the user the estimate and check fetch_status later. "
+        "Never open a posting's page yourself to check whether it is still open or "
+        "expired: that is the scraper's job. Rely on what job hunter returns. If the "
+        "user doubts a posting is still open, offer a status check."
     ),
 )
 
@@ -82,9 +85,21 @@ def fetch_start(sites: list[str] | None = None, refresh: bool = False,
 
 
 @server.tool()
+def status_check_start(sites: list[str] | None = None) -> dict:
+    """Start a background check of whether stored postings are still open, without
+    scraping for new ones or scoring. Only when the user asks. Each posting is
+    checked at most once per 24 hours, so a run soon after another has little to do.
+    Follow it with
+    fetch_status (checks: how many checked, expired and failed, and sites left
+    alone after 'too many requests'); fetch_cancel stops it."""
+    with _reasons():
+        return service.fetch_start(sites, check_only=True)
+
+
+@server.tool()
 def fetch_status() -> dict:
-    """The running or last fetch. state: never, running, finished, failed,
-    cancelled or interrupted. While running: stage (starting, scraping, embedding), progress,
+    """The running or last fetch or status check (see kind). state: never, running, finished, failed,
+    cancelled or interrupted. While running: stage (starting, scraping, embedding, checking), progress,
     eta_seconds for that stage (null if unknown, see eta_note) and
     check_again_seconds. shortlist and pending work meanwhile."""
     return service.fetch_status()

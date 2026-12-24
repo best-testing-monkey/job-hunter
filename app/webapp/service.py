@@ -487,10 +487,10 @@ def _cancellable():
 
 
 def scrape(sites: list[str], refresh: bool = False, on_site=lambda site, counters: None,
-           on_plan=lambda sites: None) -> bool:
+           on_plan=lambda sites: None, command_name: str = "scrape") -> bool:
     """Run the scraper; its output goes to stderr. False if a site failed."""
     uv = shutil.which("uv") or os.path.expanduser("~/.local/bin/uv")
-    command = [uv, "run", "python", "-m", "job_scraper", "scrape"]
+    command = [uv, "run", "python", "-m", "job_scraper", command_name]
     for site in sites:
         command += ["--site", site]
     if refresh:
@@ -545,9 +545,10 @@ def _estimate(status: dict) -> dict:
     """Time left in the current stage, worked out at the moment of asking."""
     history = _history()
     eta, note = None, "no estimate yet"
-    if status.get("stage") == "scraping" and status.get("sites_planned"):
+    if status.get("stage") in ("scraping", "checking") and status.get("sites_planned"):
         left = [s for s in status["sites_planned"] if s not in status["sites"]]
-        times = history.get("site_seconds", {})
+        checking = status["stage"] == "checking"
+        times = history.get("check_site_seconds" if checking else "site_seconds", {})
         timed = [times[s] for s in left if s in times]
         status["sites_progress"] = {
             "done": len(status["sites_planned"]) - len(left),
@@ -557,7 +558,8 @@ def _estimate(status: dict) -> dict:
         if timed:
             eta = max(sum(timed) - _since(status["site_started_at"]), 0)
             unknown = len(left) - len(timed)
-            note = "scraping only; scoring follows and is estimated once it starts"
+            note = ("rough, from the last check" if checking
+                    else "scraping only; scoring follows and is estimated once it starts")
             if unknown:
                 note = f"at least: {unknown} site(s) never timed here. " + note
         else:
@@ -581,6 +583,20 @@ def _estimate(status: dict) -> dict:
     }
 
 
+def _check_totals(sites: dict) -> dict:
+    """What a status check, or the rechecks of a fetch, came to over all sites."""
+    total = {"checked": 0, "expired": 0, "failed": 0, "failures": {}, "rate_limited": {}}
+    for site, counters in sites.items():
+        total["checked"] += counters.get("rechecked", 0)
+        total["expired"] += counters.get("expired", 0)
+        total["failed"] += counters.get("check_failed", 0)
+        if counters.get("failures"):
+            total["failures"][site] = counters["failures"]
+        if counters.get("rate_limited_until"):
+            total["rate_limited"][site] = counters["rate_limited_until"]
+    return total
+
+
 def fetch_status() -> dict:
     """The running or last fetch, whoever started it."""
     try:
@@ -602,13 +618,21 @@ def fetch_status() -> dict:
 
 
 def fetch(conn=None, sites: list[str] | None = None, refresh: bool = False,
-          skip_scrape: bool = False, progress=lambda message: None) -> dict:
-    """Scrape, then score what is new for every resume."""
+          skip_scrape: bool = False, progress=lambda message: None,
+          check_only: bool = False) -> dict:
+    """Scrape, then score what is new for every resume. With check_only, only
+    check whether stored postings are still open."""
     with _lock("fetch", wait=False), _cancellable():
-        status = {"state": "running", "pid": os.getpid(), "started_at": _now(),
+        previous = fetch_status()
+        status = {"kind": "status_check" if check_only else "fetch","state": "running", "pid": os.getpid(), "started_at": _now(),
                   "stage": "starting", "stage_started_at": _now(), "scrape_ok": None,
                   "sites_planned": [], "sites": {}, "embedding": None,
                   "scored": {}, "errors": {}}
+        if check_only:  # this status replaces the last fetch's: keep its date
+            status["last_fetch_finished_at"] = (
+                previous.get("last_fetch_finished_at")
+                if previous.get("kind") == "status_check" else previous.get("finished_at"))
+        timings = "check_site_seconds" if check_only else "site_seconds"
         _write_status(status)  # before the database, which can be slow to open
         history = _history()
 
@@ -624,17 +648,34 @@ def fetch(conn=None, sites: list[str] | None = None, refresh: bool = False,
 
         def site_done(site, counters):
             status["sites"][site] = {
-                k: counters[k] for k in ("seen", "known", "written", "error") if k in counters
+                k: counters[k] for k in (
+                    "seen", "known", "written", "error", "rechecked", "expired",
+                    "check_failed", "failures", "rate_limited_until")
+                if k in counters
             }
+            status["checks"] = _check_totals(status["sites"])
             if "site_started_at" in status:
-                if "error" not in counters:
-                    history.setdefault("site_seconds", {})[site] = round(
+                if "error" not in counters and "rate_limited_until" not in counters:
+                    history.setdefault(timings, {})[site] = round(
                         _since(status["site_started_at"]), 1)
                     _write_json("fetch_history.json", history)
                 status["site_started_at"] = _now()
             _write_status(status)
 
         try:
+            if check_only:
+                stage("checking", "checking stored postings")
+                clean = scrape(["all"] if not sites else sites, on_site=site_done,
+                               on_plan=planned, command_name="check")
+                errors = {k: v["error"] for k, v in status["sites"].items() if "error" in v}
+                # A broken site does not undo the others; a run that got nowhere
+                # has failed.
+                if not clean and len(errors) >= len(status["sites_planned"] or [None]):
+                    raise ServiceError("the status check failed on every site")
+                if not clean and set(status["sites"]) != set(status["sites_planned"]):
+                    raise ServiceError("the status check stopped early")
+                status.update(state="finished", stage="done", errors=errors)
+                return {"checks": status.get("checks", _check_totals({})), "errors": errors}
             if conn is None:
                 conn, _ = open_database()
             if not skip_scrape:
@@ -687,22 +728,23 @@ def fetch_cancel() -> dict:
     return status
 
 
-def fetch_command(sites, refresh, skip_scrape) -> list[str]:
-    command = [sys.executable, "-m", "webapp.cli", "fetch"]
+def fetch_command(sites, refresh, skip_scrape, check_only=False) -> list[str]:
+    command = [sys.executable, "-m", "webapp.cli", "status-check" if check_only else "fetch"]
     for site in sites or []:
         command += ["--site", site]
     return command + ["--refresh"] * refresh + ["--no-scrape"] * skip_scrape
 
 
 def fetch_start(sites: list[str] | None = None, refresh: bool = False,
-                skip_scrape: bool = False) -> dict:
-    """Start a fetch that outlives the caller and return its first status."""
+                skip_scrape: bool = False, check_only: bool = False) -> dict:
+    """Start a fetch (or status check) that outlives the caller and return its
+    first status."""
     if fetch_status()["state"] == "running":
-        raise ServiceError("a fetch is already running")
+        raise ServiceError("a fetch or status check is already running")
     INSTANCE.mkdir(exist_ok=True)
     with open(INSTANCE / "fetch.log", "w") as log:
         process = subprocess.Popen(
-            fetch_command(sites, refresh, skip_scrape), cwd=Path(__file__).resolve().parents[1],
+            fetch_command(sites, refresh, skip_scrape, check_only), cwd=Path(__file__).resolve().parents[1],
             stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             start_new_session=True,  # survives the end of the agent's session
         )

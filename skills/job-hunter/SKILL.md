@@ -13,6 +13,7 @@ job-hunter folder. Output is JSON.
 | `resume_list` | `./jh resume list` |
 | `resume_add` | `./jh resume add --name "..." --file cv.md --person-name "..."` |
 | `fetch_start` | `./jh fetch --background` (`--no-scrape` to only score) |
+| `status_check_start` | `./jh status-check --background` (only asks: is it still open?) |
 | `fetch_status` | `./jh fetch-status` |
 | `fetch_cancel` | `./jh fetch-cancel` |
 | `shortlist`, `pending` | `./jh shortlist`, `./jh pending` (`--resume <id>`, else all) |
@@ -50,6 +51,18 @@ A fetch is a background job that can take hours and goes on after this session.
 - `fetch_cancel` stops it. Call it only when the user asks. Saved scores stay, and
   a new fetch picks up what is left.
 - Ranking itself takes no time: `shortlist` sorts what is scored.
+
+## Is a posting still open?
+
+Never open a posting's page yourself to find out: that is the scraper's job. It
+has the access and the rate limiting you lack. Rely on what job hunter returns.
+
+- If the user doubts it, offer `status_check_start`. A posting is checked at
+  most once per 24 hours; if `checks.checked` is 0, none was due.
+- A status check is not a fetch: for "when was the last fetch", read
+  `last_fetch_finished_at` when `kind` is `status_check`.
+- Report `checks`: checked, expired, failed (those stay as they were) and
+  `rate_limited` sites, which are left alone until the time given.
 
 ## Safety
 

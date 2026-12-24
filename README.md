@@ -86,6 +86,7 @@ Then, in the browser:
 ./jh verdict 12 strong --reason "..." --model <name>
 ./jh decide 12 dismiss          # or apply, reopen
 ./jh expired                    # matches whose posting has expired
+./jh status-check --background  # only check what is still open
 ./jh tip-draft 12               # message and link for a tip
 ./jh mark-tipped 12             # after you sent it
 ```
@@ -98,6 +99,13 @@ A fetch with scraping also checks stored postings again (see the scraper's
 README). Expired ones leave every list, for every resume; `./jh expired`, the
 `expired` MCP tool and the **show** link on a resume's page list them, and their
 verdicts and decisions are kept.
+
+**Status check.** `./jh status-check` (MCP `status_check_start`) does only that
+recheck: no new listings, no scoring. Follow it with `./jh fetch-status`, stop it
+with `./jh fetch-cancel`. You can run it, and fetches, as often as you like: only
+the recheck of one posting is limited to once per 24 hours, and a failed check
+does not count. A site that answers "too many
+requests" is left alone for a while, in fetches too.
 
 Scores are recomputed when the resume or a posting changes. A verdict is shown
 only while both are unchanged. `--resume <id>` is needed when there are several

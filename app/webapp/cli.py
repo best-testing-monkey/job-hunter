@@ -63,6 +63,11 @@ def parser() -> argparse.ArgumentParser:
     fetch.add_argument("--no-scrape", action="store_true", help="only score")
     fetch.add_argument("--background", action="store_true",
                        help="return at once; follow with fetch-status")
+    check = commands.add_parser(
+        "status-check", help="only check whether stored postings are still open")
+    check.add_argument("--site", action="append", help="repeatable; default all")
+    check.add_argument("--background", action="store_true",
+                       help="return at once; follow with fetch-status")
     commands.add_parser("fetch-status", help="the running or last fetch")
     commands.add_parser("fetch-cancel", help="stop the running fetch")
     commands.add_parser("mcp-config", help="how to connect an agent")
@@ -147,6 +152,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.command == "fetch-cancel":
             print(json.dumps(service.fetch_cancel(), indent=2))
             return
+        if args.command == "status-check" and args.background:
+            print(json.dumps(service.fetch_start(args.site, check_only=True), indent=2))
+            return
         if args.command == "fetch" and args.background:
             started = service.fetch_start(args.site, args.refresh, args.no_scrape)
             print(json.dumps(started, indent=2))
@@ -154,6 +162,11 @@ def main(argv: list[str] | None = None) -> None:
         if args.command == "fetch":  # opens the database itself, after its status
             result = service.fetch(
                 None, args.site, args.refresh, args.no_scrape,
+                progress=lambda m: print(m, file=sys.stderr, flush=True),
+            )
+        elif args.command == "status-check":
+            result = service.fetch(
+                sites=args.site, check_only=True,
                 progress=lambda m: print(m, file=sys.stderr, flush=True),
             )
         else:

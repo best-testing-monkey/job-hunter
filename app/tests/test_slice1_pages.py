@@ -55,4 +55,4 @@ def test_decision_moves_on_to_the_next_match(app):
 def test_mcp_offers_the_operations():
     names = {t.name for t in asyncio.run(mcp_server.server.list_tools())}
     assert names == {"resume_list", "resume_add", "fetch_start", "fetch_status", "fetch_cancel",
-                     "shortlist", "pending", "show", "verdict", "decide", "tip_draft", "mark_tipped", "expired"}
+                     "shortlist", "pending", "show", "verdict", "decide", "tip_draft", "mark_tipped", "expired", "status_check_start"}
