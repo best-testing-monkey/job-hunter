@@ -7,6 +7,10 @@
     <p class="stale-notice" role="note">Delisted on {{ stale_since }} — this posting is no longer listed on the original site.</p>
     {% endif %}
 
+    {% if expired_on %}
+    <p class="stale-notice" role="note"><span class="stale-badge">expired</span> Found expired on {{ expired_on }}{% if expired_reason %}: {{ expired_reason }}{% endif %}.</p>
+    {% endif %}
+
     <p><a href="{{ url_for('main.shortlist_page', resume_id=resume_id) }}">&larr; Shortlist</a></p>
 
     <table>
@@ -47,7 +51,7 @@
         </tr>
     </table>
 
-    {% if not stale_since %}
+    {% if not stale_since and not expired_on %}
     <div class="decide">
         {% for value, label in [('Non-match', 'Dismiss'), ('Applied', 'Applied')] if value != status %}
         <form method="post" action="{{ url_for('main.update_match_status_route', match_id=match_id) }}">

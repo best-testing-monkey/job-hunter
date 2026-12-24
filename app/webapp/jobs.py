@@ -36,6 +36,32 @@ def read_stale_since(path: str | Path) -> date | None:
     return None
 
 
+_EXPIRED_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:\s+\((.*)\))?\s*$")
+
+
+def _expiry(value: str | None) -> tuple[date | None, str]:
+    """"2026-01-02 (http 404)" as (date, "http 404"); (None, "") if it is not that."""
+    match = _EXPIRED_RE.match(value or "")
+    try:
+        return (date.fromisoformat(match.group(1)), match.group(2) or "") if match else (None, "")
+    except ValueError:
+        return (None, "")
+
+
+def read_expired(path: str | Path) -> tuple[date | None, str]:
+    """When and why the scraper found this posting expired."""
+    try:
+        text = jobstore.path(path).read_text()
+    except OSError:
+        return (None, "")
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            break
+        if line.startswith("- Expired:"):
+            return _expiry(line.removeprefix("- Expired:").strip())
+    return (None, "")
+
+
 def parse_job_file(path: str | Path) -> dict:
     result = build_report.parse_job(jobstore.path(path))
     result["stale_since"] = read_stale_since(path)
@@ -54,6 +80,10 @@ def stale_state(stale_since: date | None, today: date | None = None) -> str:
 
 
 def job_stale_state(job_file: str | Path, today: date | None = None) -> tuple[str, date | None]:
+    """(state, since): live, stale, hidden or expired."""
+    expired_on = read_expired(job_file)[0]
+    if expired_on:
+        return ('expired', expired_on)
     try:
         stale_since = read_stale_since(job_file)
     except (OSError, ValueError):
@@ -66,11 +96,16 @@ def stale_checker():
     if not jobstore.is_remote():
         return job_stale_state
     dates = files.stale_dates("jobs")
+    expired = files.expired_values("jobs")
 
     def check(job_file, today: date | None = None):
         if not str(job_file).startswith("db://jobs/"):
             return job_stale_state(job_file, today)
-        value = dates.get(jobstore.path(str(job_file)).name)
+        name = jobstore.path(str(job_file)).name
+        expired_on = _expiry(expired.get(name))[0]
+        if expired_on:
+            return ("expired", expired_on)
+        value = dates.get(name)
         try:
             since = date.fromisoformat(value) if value else None
         except ValueError:

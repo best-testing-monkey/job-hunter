@@ -81,13 +81,13 @@ def resume_hash(resume) -> str:
 
 
 def job_hash(job_file: str) -> str | None:
-    """Of the posting itself: the scraper's stale and screenshot lines do not
+    """Of the posting itself: the scraper's stale, expired and screenshot lines do not
     make it a different posting."""
     try:
         text = jobstore.path(job_file).read_text()
     except OSError:
         return None
-    kept = [l for l in text.split("\n") if not l.startswith(("- Stale since:", "- Screenshot:"))]
+    kept = [l for l in text.split("\n") if not l.startswith(("- Stale since:", "- Screenshot:", "- Expired:"))]
     return hashlib.sha1("\n".join(kept).encode()).hexdigest()
 
 
@@ -161,6 +161,38 @@ def listing(conn, resume_id: int | None = None, top: int | None = None,
             if not unjudged or row["verdict"] is None:
                 result.append({"resume_id": resume["id"], "resume": label, **row})
     return result
+
+
+def expired(conn, resume_id: int | None = None) -> list[dict]:
+    """The matches whose posting has expired; no other list shows them."""
+    resumes = db.list_resumes(conn)
+    if not resumes:
+        raise ServiceError("no resume registered yet")
+    wanted = resumes if resume_id is None else [get_resume(conn, resume_id)]
+    state_of = jobs.stale_checker()
+    existing = set(job_files())
+    result = []
+    for resume in wanted:
+        label = label_for(resume)
+        for match in db.get_matches(conn, resume["id"]):
+            if match["job_file"] not in existing or state_of(match["job_file"])[0] != "expired":
+                continue
+            on, reason = jobs.read_expired(match["job_file"])
+            result.append({
+                "resume_id": resume["id"], "resume": label, "match_id": match["id"],
+                "label": "expired", "expired_on": on.isoformat(), "expired_reason": reason,
+                "title": match["title"], "site": match["site"], "url": match["source_url"],
+                "score": round(match["score"], 4), "status": match["status"],
+                "verdict": match["verdict"], "reason": match["verdict_reason"],
+            })
+    return result
+
+
+def _require_live(match) -> None:
+    state = jobs.job_stale_state(match["job_file"])[0]
+    if state != "live":
+        raise ServiceError("this posting has expired" if state == "expired"
+                           else "this posting is no longer listed")
 
 
 def check_details(details: dict) -> str | None:
@@ -320,8 +352,7 @@ def tip(conn, match_id: int, greet_by_name: bool = True) -> dict:
     """The mail suggesting a posting to the resume's owner. Without the verdict."""
     match = _match(conn, match_id)
     resume = get_resume(conn, match["resume_id"])
-    if jobs.job_stale_state(match["job_file"])[0] != "live":
-        raise ServiceError("this posting is no longer listed")
+    _require_live(match)
     info = jobs.parse_job_file(match["job_file"])
     first = (resume["person_name"] or "").split() if greet_by_name else []
     lines = [f"Hi {first[0]}," if first else "Hi,", "",
@@ -359,8 +390,7 @@ def mark_tipped(conn, match_id: int) -> dict:
     match = _match(conn, match_id)
     if match["status"] == "Tipped":
         raise ServiceError(f"match {match_id} is already marked as tipped")
-    if jobs.job_stale_state(match["job_file"])[0] != "live":
-        raise ServiceError("this posting is no longer listed")
+    _require_live(match)
     db.update_match_status(conn, match_id, "Tipped")
     return {"match_id": match_id, "resume_id": match["resume_id"], "status": "Tipped"}
 
@@ -400,6 +430,9 @@ def show(conn, match_id: int, include_resume: bool = True) -> dict:
         "reason": match["verdict_reason"] if current else None,
         "unmet": json.loads(match["unmet"] or "[]") if current else [],
     }
+    on, why = jobs.read_expired(match["job_file"])
+    if on:
+        result.update(label="expired", expired_on=on.isoformat(), expired_reason=why)
     if not resume["person_name"]:
         result["warning"] = "No person_name set on this resume: the name is not filtered."
     if not include_resume:
@@ -427,8 +460,7 @@ def decide(conn, match_id: int, decision: str) -> str:
     if decision not in DECISIONS:
         raise ServiceError(f"decision must be one of: {', '.join(DECISIONS)}")
     match = _match(conn, match_id)
-    if jobs.job_stale_state(match["job_file"])[0] != "live":
-        raise ServiceError("this posting is no longer listed")
+    _require_live(match)
     db.update_match_status(conn, match_id, DECISIONS[decision])
     return DECISIONS[decision]
 

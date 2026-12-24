@@ -550,3 +550,13 @@ with the same tools.
 - It is stateless, so a client survives a restart of the server.
 - `start.sh` generates a missing token into `.env`, starts and stops the server
   with the web app, and shows the connection details with the token.
+
+## Expired postings (2026-12)
+
+The scraper decides what is expired (`- Expired: date (reason)` in the listing).
+`jobs.job_stale_state` and `stale_checker` then answer `expired`, which every
+caller treats as not live: no lists, scoring, decisions or tips. Only
+`service.expired` (CLI and MCP `expired`) and the resume page's **show** link
+list such matches, labelled. In a remote database `files.expired` holds the value
+so that lists need one query. The line is left out of `job_hash`, so a verdict
+stays current.

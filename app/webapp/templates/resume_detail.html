@@ -63,6 +63,28 @@
         </p>
     {% endif %}
 
+    {% if expired_matches %}
+        <p id="expired-toggle" style="color: var(--text-secondary);">
+            {{ expired_matches|length }} expired posting{{ '' if expired_matches|length == 1 else 's' }} hidden
+            (<a href="{{ url_for('main.resume_detail', resume_id=resume['id'], expired=None if show_expired else 1) }}">{{ 'hide' if show_expired else 'show' }}</a>)
+        </p>
+        {% if show_expired %}
+        <table id="expired-table">
+            <tbody class="stale-rows">
+                {% for item in expired_matches %}
+                <tr class="stale-row">
+                    <td>{{ "%.2f" % item['match']['score'] }}</td>
+                    <td><a href="{{ url_for('main.job_detail', match_id=item['match']['id']) }}">{{ item['match']['title'] }}</a>
+                        <span class="stale-badge">expired {{ item['since'] }}</span></td>
+                    <td>{{ item['match']['site'] }}</td>
+                    <td><span class="stale-status">{{ 'Dismissed' if item['match']['status'] == 'Non-match' else item['match']['status'] }}</span></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+    {% endif %}
+
     {% if live_matches or stale_matches or travel_active %}
         <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1rem;">
             <label for="threshold-slider" style="color: var(--text-secondary);">Threshold:</label>

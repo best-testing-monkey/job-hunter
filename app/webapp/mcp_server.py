@@ -115,6 +115,14 @@ def pending(resume_id: int | None = None, top: int | None = None) -> list[dict]:
 
 
 @server.tool()
+def expired(resume_id: int | None = None) -> list[dict]:
+    """Matches whose posting has expired, with date and reason. No other list
+    shows them; only when the user asks."""
+    with _database() as conn:
+        return service.expired(conn, resume_id)
+
+
+@server.tool()
 def show(match_id: int, include_resume: bool = True) -> dict:
     """Resume (contact details removed), posting and current verdict of one match.
     Set include_resume false once you have read that resume_id's resume."""

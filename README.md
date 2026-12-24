@@ -85,6 +85,7 @@ Then, in the browser:
 ./jh show 12                    # resume, posting and verdict of one match
 ./jh verdict 12 strong --reason "..." --model <name>
 ./jh decide 12 dismiss          # or apply, reopen
+./jh expired                    # matches whose posting has expired
 ./jh tip-draft 12               # message and link for a tip
 ./jh mark-tipped 12             # after you sent it
 ```
@@ -92,6 +93,11 @@ Then, in the browser:
 The shortlist is the best 50 live matches by embedding score that you have not
 dismissed or applied to, within the travel limit. In the web app, open a resume
 and click **Shortlist**; a match's page has **Dismiss** and **Applied**.
+
+A fetch with scraping also checks stored postings again (see the scraper's
+README). Expired ones leave every list, for every resume; `./jh expired`, the
+`expired` MCP tool and the **show** link on a resume's page list them, and their
+verdicts and decisions are kept.
 
 Scores are recomputed when the resume or a posting changes. A verdict is shown
 only while both are unchanged. `--resume <id>` is needed when there are several

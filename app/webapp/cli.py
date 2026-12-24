@@ -73,6 +73,9 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--resume", type=int, help="default: all")
         command.add_argument("--top", type=int, help="per resume")
 
+    gone = commands.add_parser("expired", help="matches whose posting has expired")
+    gone.add_argument("--resume", type=int, help="default: all")
+
     show = commands.add_parser("show", help="resume, posting and verdict of a match")
     show.add_argument("match", type=int)
     show.add_argument("--no-resume", action="store_true", help="leave the resume text out")
@@ -117,6 +120,8 @@ def run(args, conn, resumes_dir):
         return {"id": resume["id"]}
     if args.command in ("shortlist", "pending"):
         return service.listing(conn, args.resume, args.top, args.command == "pending")
+    if args.command == "expired":
+        return service.expired(conn, args.resume)
     if args.command == "show":
         return service.show(conn, args.match, not args.no_resume)
     if args.command == "tip-draft":

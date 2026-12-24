@@ -19,6 +19,7 @@ job-hunter folder. Output is JSON.
 | `show` | `./jh show <id>` (`--no-resume`) |
 | `verdict` | `./jh verdict <id> <strong\|possible\|no> --reason "..." --unmet "..." --model <you>` |
 | `decide` | `./jh decide <id> <dismiss\|apply\|reopen>` |
+| `expired` | `./jh expired [--resume <id>]`: postings that are over. No other list shows them; only when the user asks, and call them expired |
 | `tip_draft` | `./jh tip-draft <id>` |
 | `mark_tipped` | `./jh mark-tipped <id>` |
 

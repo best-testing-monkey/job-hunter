@@ -107,6 +107,7 @@ def _details_from_form() -> tuple[dict, str | None]:
 def _render_detail(conn, resume, travel_filter, status=200, **extra):
     live_matches = []
     stale_matches = []
+    expired_matches = []
     state_of = jobs.stale_checker()
     for m in db.get_matches(conn, resume["id"]):
         state, since = state_of(m["job_file"])
@@ -114,6 +115,8 @@ def _render_detail(conn, resume, travel_filter, status=200, **extra):
             live_matches.append(m)
         elif state == "stale":
             stale_matches.append({"match": m, "since": since.isoformat()})
+        elif state == "expired":
+            expired_matches.append({"match": m, "since": since.isoformat()})
     live_rows, hidden_count, travel_warning = travel.apply_travel(resume, live_matches, travel_filter)
     stale_rows, _, _ = travel.apply_travel(resume, [s["match"] for s in stale_matches], False)
     stale_matches = [
@@ -126,6 +129,8 @@ def _render_detail(conn, resume, travel_filter, status=200, **extra):
         resume=resume,
         live_matches=live_rows,
         stale_matches=stale_matches,
+        expired_matches=expired_matches,
+        show_expired=request.args.get("expired") == "1",
         hidden_count=hidden_count,
         travel_warning=travel_warning,
         travel_filter=travel_filter,
@@ -293,7 +298,7 @@ def update_match_status_route(match_id):
     state, _ = jobs.job_stale_state(match["job_file"])
     if state == "hidden":
         abort(404)
-    if state == "stale":
+    if state in ("stale", "expired"):
         abort(409)
     status = request.form["status"]
     following = None
@@ -352,6 +357,8 @@ def job_detail(match_id):
         verdict_model=match["verdict_model"] if judged else None,
         unmet=json.loads(match["unmet"] or "[]") if judged else [],
         stale_since=since.isoformat() if state == "stale" else None,
+        expired_on=since.isoformat() if state == "expired" else None,
+        expired_reason=jobs.read_expired(match["job_file"])[1] if state == "expired" else None,
         has_screenshot=jobs.screenshot_path_for(match["job_file"]) is not None,
     )
 
