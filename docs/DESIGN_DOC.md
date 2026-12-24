@@ -15,7 +15,7 @@ sections from "Visual design tokens" on describe the app now, except
 | `service.py` | operations shared by the web app, CLI and MCP server |
 | `routes.py`, `templates/`, `static/` | Flask web app |
 | `cli.py` | command line, run as `./jh` |
-| `mcp_server.py` | stdio MCP server, run as `./jh mcp` |
+| `mcp_server.py` | MCP server: stdio (`./jh mcp`) or HTTP on localhost (started by `start.sh`) |
 | `db.py` | schema, upgrades and queries |
 | `jobs.py`, `travel.py` | reading listings, travel limit |
 | `matcher.py` | runs `job_matcher.py` as a subprocess |
@@ -536,3 +536,17 @@ a fetch is a background job that the agent follows.
   `/matches/<id>/tip` (`JOBHUNTER_WEB_URL`). Text the agent changes is not
   carried over to that page; the user pastes it.
 - `mark_tipped` is a tool of its own, so `decide` cannot set `Tipped`.
+
+## MCP over HTTP (2026-12)
+
+An agent in another VM can reach this machine over localhost but cannot start a
+process on it, so stdio does not work. `mcp_server.py --http` serves streamable
+HTTP on `127.0.0.1` at `/job-hunter-mcp` (`JOBHUNTER_MCP_PORT`, default 8765),
+with the same tools.
+
+- A small ASGI wrapper answers 401 unless the request carries
+  `Authorization: Bearer $JOBHUNTER_MCP_TOKEN`; the server refuses to start
+  without a token of at least 16 characters.
+- It is stateless, so a client survives a restart of the server.
+- `start.sh` generates a missing token into `.env`, starts and stops the server
+  with the web app, and shows the connection details with the token.

@@ -1,4 +1,8 @@
-"""job-hunter as an MCP server over stdio: python -m webapp.mcp_server.
+"""job-hunter as an MCP server: python -m webapp.mcp_server [--http].
+
+Over stdio by default, for an agent on the same machine. With --http it serves
+streamable HTTP on localhost, for a client that can only reach this machine over
+the network; every request then needs the token.
 
 A fetch can take hours, so it is asynchronous: fetch_start launches a separate
 process and returns, fetch_status follows it, and shortlist reads the results,
@@ -6,6 +10,9 @@ also while it runs.
 """
 
 import contextlib
+import hmac
+import os
+import sys
 
 import jobstore
 from mcp.server.mcpserver import MCPServer
@@ -56,7 +63,7 @@ def resume_list() -> list[dict]:
 
 @server.tool()
 def resume_add(name: str, path: str = "", content: str = "", person_name: str = "") -> dict:
-    """Register a resume. Prefer path (absolute, .md or .txt on this machine): the
+    """Register a resume. Prefer path (absolute, .md or .txt on the machine job-hunter runs on): the
     file is read here, so its contact details do not pass through you. Use content
     only for text the user gave you. person_name is filtered from what you see later."""
     with _database(with_dir=True) as (conn, resumes_dir):
@@ -147,5 +154,50 @@ def mark_tipped(match_id: int) -> dict:
         return service.mark_tipped(conn, match_id)
 
 
+DEFAULT_HTTP_PORT = 8765
+HTTP_PATH = "/job-hunter-mcp"
+
+
+def require_token(app, token: str):
+    """ASGI wrapper: only requests with `Authorization: Bearer <token>` reach app."""
+    expected = b"Bearer " + token.encode()
+
+    async def guarded(scope, receive, send):
+        if scope["type"] == "lifespan":
+            return await app(scope, receive, send)
+        given = dict(scope.get("headers") or []).get(b"authorization", b"")
+        if scope["type"] == "http" and hmac.compare_digest(given, expected):
+            return await app(scope, receive, send)
+        if scope["type"] != "http":
+            return await send({"type": "websocket.close", "code": 1008})
+        await send({"type": "http.response.start", "status": 401,
+                    "headers": [(b"content-type", b"text/plain"),
+                                (b"www-authenticate", b"Bearer")]})
+        await send({"type": "http.response.body", "body": b"missing or wrong token"})
+
+    return guarded
+
+
+def http_app(token: str):
+    # Stateless: no sessions to expire or to lose when the server restarts.
+    return require_token(server.streamable_http_app(streamable_http_path=HTTP_PATH, stateless_http=True), token)
+
+
+def main(argv: list[str]) -> None:
+    if argv == []:
+        server.run("stdio")
+        return
+    if argv != ["--http"]:
+        sys.exit("usage: python -m webapp.mcp_server [--http]")
+    token = os.environ.get("JOBHUNTER_MCP_TOKEN", "")
+    if len(token) < 16:
+        sys.exit("JOBHUNTER_MCP_TOKEN is missing or shorter than 16 characters; "
+                 "./start.sh generates one")
+    import uvicorn
+
+    port = int(os.environ.get("JOBHUNTER_MCP_PORT") or DEFAULT_HTTP_PORT)
+    uvicorn.run(http_app(token), host="127.0.0.1", port=port, log_level="warning")
+
+
 if __name__ == "__main__":
-    server.run("stdio")
+    main(sys.argv[1:])

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # job-hunter launcher: checks the environment, offers to fix what is missing, starts the web app.
 #
-#   ./start.sh                 quick check, then start the web server (http://127.0.0.1:5000)
+#   ./start.sh                 quick check, then start the web server and the MCP server
 #   ./start.sh --rematch       ...and rematch every registered resume (resumes from the embedding cache)
 #   ./start.sh --scrape        ...and scrape all sites in the background
 #   ./start.sh --check         full check only (no prompts, nothing changed); exit 1 if a required item fails
 #   ./start.sh --fix           full check, offering to install / update / correct each problem
 #   ./start.sh --status        show what is running
-#   ./start.sh --stop          stop the web server (only the server)
+#   ./start.sh --stop          stop the web and MCP servers (not a scrape or fetch)
 #
 # Options (combine with the above):  -y / --yes   accept every offered fix
 #                                    --skip-checks  start without checking
@@ -15,6 +15,8 @@
 #      MATCHER_VENV (default ~/.venvs/resume-matcher; the app hardcodes this path).
 #      JOBHUNTER_DATABASE_URL (+ _TOKEN): use a remote Postgres / libSQL database
 #      instead of local files. These may also go in ./.env (git-ignored).
+#      JOBHUNTER_MCP_PORT (default 8765), JOBHUNTER_MCP_TOKEN: MCP over HTTP on
+#      localhost. A missing token is generated and saved in ./.env.
 #
 # Layout it expects (and can create):
 #   job-hunter/scraper         -> a job-scraper checkout   (symlink or real dir)
@@ -33,6 +35,8 @@ export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$RUN"
 # Optional remote database (JOBHUNTER_DATABASE_URL, JOBHUNTER_DATABASE_TOKEN).
 if [[ -f "$ROOT/.env" ]]; then set -a; . "$ROOT/.env"; set +a; fi
+MCP_PORT="${JOBHUNTER_MCP_PORT:-8765}"
+MCP_URL="http://127.0.0.1:$MCP_PORT/job-hunter-mcp"
 
 YES=0; SKIP=0; MODE=""
 for a in "$@"; do
@@ -40,8 +44,8 @@ for a in "$@"; do
     -y|--yes) YES=1 ;;
     --skip-checks) SKIP=1 ;;
     --stop|--status|--scrape|--rematch|--check|--fix) MODE="$a" ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
-    *) echo "unknown option: $a"; sed -n '2,21p' "$0"; exit 2 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    *) echo "unknown option: $a"; sed -n '2,23p' "$0"; exit 2 ;;
   esac
 done
 
@@ -190,6 +194,7 @@ alive() {
 }
 WEB_PAT="flask --app webapp"
 SCRAPE_PAT="job_scraper scrape"
+MCP_PAT="webapp.mcp_server --http"
 # strays PATTERN PIDFILE: pids of matching processes other than the one in PIDFILE (started outside this script)
 strays() {
   local own; own="$(cat "$2" 2>/dev/null || true)"
@@ -200,6 +205,7 @@ status() {
   local x
   if alive "$RUN/flask.pid" "$WEB_PAT"; then echo "web:    running (pid $(cat "$RUN/flask.pid")) $URL"; else echo "web:    stopped"; fi
   x="$(strays "$WEB_PAT" "$RUN/flask.pid")"; [[ -n "$x" ]] && echo "        ${Y}other flask process(es) not started by this script: $x${N}"
+  if alive "$RUN/mcp.pid" "$MCP_PAT"; then echo "mcp:    running (pid $(cat "$RUN/mcp.pid")) $MCP_URL"; else echo "mcp:    stopped"; fi
   if alive "$RUN/scrape.pid" "$SCRAPE_PAT"; then echo "scrape: running (pid $(cat "$RUN/scrape.pid"))"; else echo "scrape: not running"; fi
   x="$(strays "$SCRAPE_PAT" "$RUN/scrape.pid")"; [[ -n "$x" ]] && echo "        ${Y}other scrape process(es) not started by this script: $x${N}"
   echo "jobs:   $(admin job-count 2>/dev/null) listings"
@@ -211,6 +217,8 @@ status() {
 stop() {
   if alive "$RUN/flask.pid" "$WEB_PAT"; then stop_group "$RUN/flask.pid" && echo "web server stopped"; else echo "web server not running"; fi
   rm -f "$RUN/flask.pid"
+  if alive "$RUN/mcp.pid" "$MCP_PAT"; then stop_group "$RUN/mcp.pid" && echo "MCP server stopped"; else echo "MCP server not running"; fi
+  rm -f "$RUN/mcp.pid"
 }
 
 # launch PIDFILE LOG DIR CMD...: run detached in its own session; the pidfile gets the real
@@ -240,6 +248,33 @@ start_web() {
   echo "web did not come up; see $RUN/flask.log"; return 1
 }
 
+# The token for MCP over HTTP: reuse the configured one, else generate and keep it in .env.
+ensure_mcp_token() {
+  if [[ -z "${JOBHUNTER_MCP_TOKEN:-}" ]]; then
+    local token
+    token="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" || return 1
+    ( umask 077
+      [[ -s "$ROOT/.env" && -n "$(tail -c1 "$ROOT/.env")" ]] && echo >>"$ROOT/.env"
+      echo "JOBHUNTER_MCP_TOKEN=$token" >>"$ROOT/.env" ) || return 1
+    JOBHUNTER_MCP_TOKEN="$token"
+    echo "generated an MCP token and saved it in $ROOT/.env"
+  fi
+  export JOBHUNTER_MCP_TOKEN JOBHUNTER_MCP_PORT="$MCP_PORT"
+}
+
+start_mcp() {
+  ensure_mcp_token || { echo "could not save an MCP token in $ROOT/.env"; return 1; }
+  if alive "$RUN/mcp.pid" "$MCP_PAT"; then echo "MCP server already running (pid $(cat "$RUN/mcp.pid"))"; return 0; fi
+  if curl -s -o /dev/null -m 1 "$MCP_URL"; then echo "port $MCP_PORT is in use; set JOBHUNTER_MCP_PORT to another one"; return 1; fi
+  launch "$RUN/mcp.pid" "$RUN/mcp.log" "$ROOT/app" uv run python -m webapp.mcp_server --http
+  for _ in $(seq 1 "${START_TIMEOUT:-30}"); do
+    alive "$RUN/mcp.pid" "$MCP_PAT" || break
+    [[ "$(curl -s -o /dev/null -w '%{http_code}' -m 1 "$MCP_URL")" == 401 ]] && { echo "MCP server up: $MCP_URL"; return 0; }
+    sleep 1
+  done
+  echo "MCP server did not come up; see $RUN/mcp.log"; return 1
+}
+
 start_scrape() {
   if alive "$RUN/scrape.pid" "$SCRAPE_PAT"; then echo "scrape already running (pid $(cat "$RUN/scrape.pid"))"; return 0; fi
   local x; x="$(strays "$SCRAPE_PAT" "$RUN/scrape.pid")"
@@ -257,6 +292,42 @@ rematch_all() {  # the matcher is not thread-safe and CPU-bound: the app runs th
   done
 }
 
+# What to do next, shown once everything asked for has started.
+welcome() {
+  local B=
+  [[ -t 1 ]] && B=$'\e[1m'
+  local agent auth="Authorization: Bearer ${JOBHUNTER_MCP_TOKEN:-}"
+  if [[ "${MCP_UP:-0}" -eq 1 ]]; then
+    agent="${B}Connect an AI agent over HTTP${N} (also from another VM that shares localhost)
+  Address:       $MCP_URL
+  Header:        $auth
+  Claude Code:   claude mcp add --transport http job-hunter $MCP_URL --header \"$auth\"
+  As JSON:       {\"mcpServers\": {\"job-hunter\": {\"type\": \"http\", \"url\": \"$MCP_URL\", \"headers\": {\"Authorization\": \"Bearer ${JOBHUNTER_MCP_TOKEN:-}\"}}}}
+  The token is a password: keep it private.
+
+${B}Agent on this machine${N} (no token needed)
+  claude mcp add job-hunter -- $ROOT/jh mcp   (more: jh mcp-config)
+
+${B}Agent instructions${N}   $ROOT/skills/job-hunter/SKILL.md"
+  else
+    agent="${B}The MCP server did not start${N}; see $RUN/mcp.log"
+  fi
+  cat <<EOF
+
+${B}job-hunter is running.${N}
+It scrapes job sites, ranks the postings against your resumes, and keeps track of
+what you dismissed, applied to or sent as a tip. An AI agent can do the judging.
+
+${B}Web interface${N}   $URL
+
+${B}New matches${N}     $ROOT/jh fetch --background   (progress: jh fetch-status)
+
+$agent
+
+${B}Stop both servers${N}   $ROOT/start.sh --stop
+EOF
+}
+
 # ---------------------------------------------------------------- main
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (tests): functions only
 case "$MODE" in
@@ -269,7 +340,9 @@ esac
 if [[ $SKIP -eq 0 ]]; then run_checks quick || { echo "Fix the above (./start.sh --fix offers to), or use --skip-checks."; exit 1; }; fi
 import_scraper_data || { echo "could not import local scraper data into the remote database"; exit 1; }
 start_web || exit 1
+if start_mcp; then MCP_UP=1; else MCP_UP=0; fi
 case "$MODE" in
   --scrape)  start_scrape || exit 1 ;;
   --rematch) rematch_all ;;
 esac
+welcome

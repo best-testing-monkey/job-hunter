@@ -41,19 +41,20 @@ as a subprocess. See `docs/DESIGN_DOC.md` for the full architecture.
 ## Quick start (`start.sh`)
 
 ```bash
-./start.sh            # check the environment, then start the web app on :5000
+./start.sh            # check the environment, then start the web app (:5000) and MCP server (:8765)
 ./start.sh --fix      # full check; offers to install/update/correct anything missing
 ./start.sh --check    # full check only, changes nothing (exit 1 if a required item fails)
 ./start.sh --rematch  # also rematch every registered resume (resumes from the embedding cache)
 ./start.sh --scrape   # also scrape all sites in the background
-./start.sh --status | --stop
+./start.sh --status | --stop   # --stop ends both servers, not a running fetch
 ```
 
 It checks python/git/curl/uv, the `scraper/` and `resume-matcher/` checkouts
 (offering to clone and symlink them next to this repo), `uv sync` for the app and
 scraper, the matcher venv and its torch/transformers imports, headless Chromium,
 scraped jobs, and whether any of the three repos is behind `origin`. `-y` accepts
-every offered fix. Pids and logs go to `run/` (git-ignored).
+every offered fix. Pids and logs go to `run/` (git-ignored). Once everything runs
+it shows the web address and how to connect an agent, including the MCP token.
 
 ## Running the app
 
@@ -126,7 +127,27 @@ open the mail, and the agent marks it as tipped only after you say you sent it.
 Set `JOBHUNTER_WEB_URL` if the web app is not at `http://127.0.0.1:5000` (or
 `PORT`).
 
-**1. Connect the MCP server.** `./jh mcp-config` prints these with the real path.
+**1. Connect the MCP server.** There are two ways.
+
+*Over HTTP*, when the agent can only reach this machine over localhost, for
+example from another VM on the same device. `./start.sh` starts the server on
+`http://127.0.0.1:8765/job-hunter-mcp` (`JOBHUNTER_MCP_PORT` changes the port) and shows the
+address, the token and the command for Claude Code. Every request needs the
+header `Authorization: Bearer <token>`. The token is `JOBHUNTER_MCP_TOKEN` in
+`.env`; without one, `start.sh` generates it and saves it there. To replace it,
+delete that line, then `./start.sh --stop` and `./start.sh`.
+
+```bash
+claude mcp add --transport http job-hunter http://127.0.0.1:8765/job-hunter-mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+With HTTP, a path given to `resume_add` is read on the machine job-hunter runs
+on, not on the agent's. The token guards only the MCP server: the web app has no
+login, so whatever reaches localhost can use it.
+
+*Over stdio*, for an agent on the same machine; no token or running server is
+needed. `./jh mcp-config` prints these with the real path.
 
 | Agent | Setup |
 |---|---|
