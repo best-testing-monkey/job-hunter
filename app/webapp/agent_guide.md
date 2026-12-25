@@ -1,28 +1,4 @@
----
-name: job-hunter
-description: Run a job search with job-hunter for one or several resumes: add a resume, fetch new listings, judge each shortlist, present the results, record dismiss / applied decisions and draft tips. Use when the user asks to search for jobs, to check, judge or go through job matches, or to suggest a job to someone.
----
-
 # job-hunter
-
-Use the MCP tools if this agent has them. Otherwise run the same commands in the
-job-hunter folder. Output is JSON.
-
-| MCP tool | Command |
-|---|---|
-| `resume_list` | `./jh resume list` |
-| `resume_add` | `./jh resume add --name "..." --file cv.md --person-name "..."` |
-| `fetch_start` | `./jh fetch --background` (`--no-scrape` to only score) |
-| `status_check_start` | `./jh status-check --background` (only asks: is it still open?) |
-| `fetch_status` | `./jh fetch-status` |
-| `fetch_cancel` | `./jh fetch-cancel` |
-| `shortlist`, `pending` | `./jh shortlist`, `./jh pending` (`--resume <id>`, else all) |
-| `show` | `./jh show <id>` (`--no-resume`) |
-| `verdict` | `./jh verdict <id> <strong\|possible\|no> --reason "..." --unmet "..." --model <you>` |
-| `decide` | `./jh decide <id> <dismiss\|apply\|reopen>` |
-| `expired` | `./jh expired [--resume <id>]`: postings that are over. No other list shows them; only when the user asks, and call them expired |
-| `tip_draft` | `./jh tip-draft <id>` |
-| `mark_tipped` | `./jh mark-tipped <id>` |
 
 ## Start
 

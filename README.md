@@ -172,12 +172,12 @@ needed. `./jh mcp-config` prints these with the real path.
 
 DeepSeek models can be used through any of these that lets you choose the model.
 
-**2. Give it the instructions** in `skills/job-hunter/SKILL.md` (the steps and the
-judging rubric). For Claude Code:
-`ln -s "$PWD/skills/job-hunter" ~/.claude/skills/job-hunter`. For other agents,
-add the file to the project instructions or ask the agent to read it.
+The server gives the agent its instructions: the `guide` tool returns the steps
+and the judging rubric, so there is nothing else to install. If you linked the
+former skill into `~/.claude/skills`, remove that link.
 
-An agent with a shell and no MCP can follow the same file with the `./jh` commands.
+An agent with a shell and no MCP can follow `app/webapp/agent_guide.md` with the
+`./jh` commands (`./jh --help`).
 
 **Fetching from an agent** is asynchronous: it runs as a separate process, which
 continues after the session ends. `fetch_start` returns at once. `fetch_status`
@@ -210,7 +210,7 @@ The remote-database tests use SQLite, and also real servers when
   tokens, and the history of how the app grew.
 - `docs/PLAN-slice1.md` to `PLAN-slice4.md`, with `docs/todo-slice*.md` — the
   shortlist and agent work: stories, decisions and what was checked.
-- `skills/job-hunter/SKILL.md` — instructions and judging rubric for an agent.
+- `app/webapp/agent_guide.md` — instructions and judging rubric for an agent.
 - `docs/todo.md` / `docs/tickets/` — the story breakdown of the earlier web app
   and scraper work (`/breakdown` + `/run-stories`).
 

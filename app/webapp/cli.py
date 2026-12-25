@@ -30,8 +30,7 @@ def mcp_config() -> str:
         f"{json.dumps({'mcpServers': {'job-hunter': server}}, indent=2)}\n\n"
         "Over HTTP, for a client that only reaches this machine over localhost:\n"
         "  start ./start.sh, which shows the address and the token.\n\n"
-        "Other agents and the judging instructions: see README.md and\n"
-        f"{LAUNCHER.parent / 'skills' / 'job-hunter' / 'SKILL.md'}"
+        "Other agents: see README.md. The MCP server gives the agent its instructions."
     )
 
 

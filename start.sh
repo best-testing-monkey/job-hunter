@@ -306,9 +306,7 @@ welcome() {
   The token is a password: keep it private.
 
 ${B}Agent on this machine${N} (no token needed)
-  claude mcp add job-hunter -- $ROOT/jh mcp   (more: jh mcp-config)
-
-${B}Agent instructions${N}   $ROOT/skills/job-hunter/SKILL.md"
+  claude mcp add job-hunter -- $ROOT/jh mcp   (more: jh mcp-config)"
   else
     agent="${B}The MCP server did not start${N}; see $RUN/mcp.log"
   fi
