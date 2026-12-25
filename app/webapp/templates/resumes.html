@@ -12,6 +12,17 @@
         <a href="/resumes/new" class="btn-accent">+ New Resume</a>
     </div>
 
+    <div style="display: flex; align-items: center; gap: 1rem; margin-bottom: 1.5rem; flex-wrap: wrap;">
+        <form method="post" action="/fetch" id="fetch-start">
+            <button type="submit" class="btn-accent">Run scrape and scoring</button>
+        </form>
+        <form method="post" action="/fetch/cancel" id="fetch-cancel" hidden onsubmit="return confirm('Stop the running fetch? Saved results stay.');">
+            <button type="submit">Cancel run</button>
+        </form>
+        <span id="fetch-line" role="status" style="color: var(--text-secondary);"></span>
+    </div>
+    {% if fetch_error %}<p role="alert">{{ fetch_error }}</p>{% endif %}
+
     <script type="application/json" id="resume-match-data">{{ resume_match_data | tojson }}</script>
 
     {% if resumes %}
@@ -73,6 +84,44 @@ function formatRelativeTime(dateStr) {
     return `${diffWeeks} week${diffWeeks !== 1 ? 's' : ''} ago`;
 }
 
+function describeFetch(status) {
+    if (status.state === "never") return "No run yet";
+    const what = status.kind === "status_check" ? "Status check" : "Run";
+    if (status.state !== "running") {
+        const when = status.finished_at ? " " + formatRelativeTime(status.finished_at) : "";
+        return `${what} ${status.state}${when}` + (status.error ? `: ${status.error}` : "");
+    }
+    const parts = [`${what}: ${status.stage}`];
+    const sites = status.sites_progress;
+    if (sites && ["scraping", "checking"].includes(status.stage)) {
+        parts.push(`${sites.done}/${sites.total} sites`);
+    }
+    const scored = status.embedding;
+    if (scored) {
+        parts.push(`${scored.done}/${scored.total} scored (resume ${scored.resume}/${scored.resumes})`);
+    }
+    if (status.eta_seconds != null) {
+        parts.push(`about ${Math.max(1, Math.round(status.eta_seconds / 60))} min left in this stage`);
+    }
+    return parts.join(" · ");
+}
+
+async function pollFetch() {
+    let running = false;
+    try {
+        const status = await (await fetch("/fetch/status")).json();
+        running = status.state === "running";
+        document.getElementById("fetch-line").textContent = describeFetch(status);
+        const run = document.querySelector("#fetch-start button");
+        run.disabled = running;
+        run.style.opacity = running ? "0.5" : "";
+        document.getElementById("fetch-cancel").hidden = !running;
+    } catch (error) {
+        running = true; // the server may be busy: ask again
+    }
+    setTimeout(pollFetch, running ? 5000 : 30000);
+}
+
 function computeResumeStats(matchesData, threshold) {
     const filteredMatches = matchesData.filter(m => m.status === "New" && m.score >= threshold);
     const matchCount = filteredMatches.length;
@@ -101,6 +150,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // has executed, and crash with "initThresholdSlider is not defined".
     // DOMContentLoaded fires after all deferred scripts have run, so this
     // guarantees app.js's functions exist by the time we call them.
+    pollFetch();
+
     const matchDataEl = document.getElementById("resume-match-data");
     const resumeMatchData = JSON.parse(matchDataEl.textContent);
 

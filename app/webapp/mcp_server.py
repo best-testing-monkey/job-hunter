@@ -90,8 +90,9 @@ def resume_add(name: str, path: str = "", content: str = "", person_name: str = 
 @server.tool()
 def fetch_start(sites: list[str] | None = None, refresh: bool = False,
                 skip_scrape: bool = False) -> dict:
-    """Start a background job: scrape (all sites by default), then score new
-    listings for every resume. Returns at once with its status; it can run for hours,
+    """Start a background job: scrape (all sites by default) and score new
+    listings for every resume, at the same time when memory and CPU allow, else
+    one after the other. Returns at once with its status; it can run for hours,
     so ask the user first. skip_scrape only scores, for a newly added resume."""
     with _reasons():
         return service.fetch_start(sites, refresh, skip_scrape)
@@ -113,6 +114,7 @@ def status_check_start(sites: list[str] | None = None) -> dict:
 def fetch_status() -> dict:
     """The running or last fetch or status check (see kind). state: never, running, finished, failed,
     cancelled or interrupted. While running: stage (starting, scraping, embedding, checking), progress,
+    parallel (scoring runs beside the scrape; parallel_note says why not),
     eta_seconds for that stage (null if unknown, see eta_note) and
     check_again_seconds. shortlist and pending work meanwhile."""
     return service.fetch_status()

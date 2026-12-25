@@ -50,7 +50,32 @@ def resume_list():
             {"score": m["score"], "status": m["status"], "job_posted": m["job_posted"]}
             for m, _info in rows
         ]
-    return render_template("resumes.html", resumes=resumes, resume_match_data=resume_match_data)
+    return render_template("resumes.html", resumes=resumes, resume_match_data=resume_match_data,
+                           fetch_error=request.args.get("fetch_error"))
+
+
+# A fetch is the same background run that the command line and MCP start.
+@bp.route("/fetch", methods=["POST"])
+def start_fetch():
+    try:
+        service.fetch_start()
+    except service.ServiceError as exc:
+        return redirect(url_for("main.resume_list", fetch_error=str(exc)))
+    return redirect(url_for("main.resume_list"))
+
+
+@bp.route("/fetch/cancel", methods=["POST"])
+def cancel_fetch():
+    try:
+        service.fetch_cancel()
+    except service.ServiceError as exc:
+        return redirect(url_for("main.resume_list", fetch_error=str(exc)))
+    return redirect(url_for("main.resume_list"))
+
+
+@bp.route("/fetch/status", methods=["GET"])
+def fetch_status():
+    return jsonify(service.fetch_status())
 
 
 @bp.route("/resumes/new", methods=["GET"])

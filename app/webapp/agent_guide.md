@@ -18,6 +18,10 @@ A fetch is a background job that can take hours and goes on after this session.
 `fetch_start` returns at once.
 
 - Do not wait or poll in a loop. Report and hand back to the user.
+- Scoring runs alongside the scrape when the machine has room (`parallel` true):
+  the `stage` then stays `scraping` and `embedding` shows the scoring so far,
+  with totals that still grow. If not, `parallel_note` says why and scoring
+  follows the scrape.
 - Report the `stage` (scraping, then embedding) with its progress, and
   `eta_seconds` in minutes with `eta_note`. It covers that stage only. If it is
   null, say there is no estimate yet; do not make one up.

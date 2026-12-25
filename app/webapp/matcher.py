@@ -24,9 +24,10 @@ def run_embed_match(
     jobs_glob: str | None = None,
     job_files: list[str] | None = None,
     on_progress=None,
+    env: dict | None = None,
 ) -> list[dict]:
     """Score job_files (or everything matching jobs_glob) against one resume.
-    on_progress(done, total) is called after each listing."""
+    on_progress(done, total) is called after each listing. env is the matcher's environment."""
     if jobs_glob is None:
         jobs_glob = REMOTE_JOBS_GLOB if jobstore.is_remote() else DEFAULT_JOBS_GLOB
     resume_matcher_dir = _REPO_ROOT / "resume-matcher"
@@ -60,9 +61,9 @@ def run_embed_match(
         ]
         # stdout=2 keeps the caller's stdout clean (the CLI prints JSON)
         if on_progress is None:
-            subprocess.run(command, cwd=str(resume_matcher_dir), check=True, stdout=2)
+            subprocess.run(command, cwd=str(resume_matcher_dir), check=True, stdout=2, env=env)
         else:
-            _run_reporting(command + ["--progress"], resume_matcher_dir, on_progress)
+            _run_reporting(command + ["--progress"], resume_matcher_dir, on_progress, env)
 
         results = []
         with open(temp_path, "r") as f:
@@ -81,9 +82,9 @@ def run_embed_match(
                 os.remove(path)
 
 
-def _run_reporting(command: list[str], cwd: Path, on_progress) -> None:
+def _run_reporting(command: list[str], cwd: Path, on_progress, env=None) -> None:
     with subprocess.Popen(
-        command, cwd=str(cwd), stdout=2, stderr=subprocess.PIPE, text=True
+        command, cwd=str(cwd), stdout=2, stderr=subprocess.PIPE, text=True, env=env
     ) as process:
         try:
             for line in process.stderr:

@@ -13,3 +13,9 @@ def _private_instance(tmp_path_factory, monkeypatch):
     from webapp import service
 
     monkeypatch.setattr(service, "INSTANCE", tmp_path_factory.mktemp("instance"))
+
+
+@pytest.fixture(autouse=True)
+def _sequential_fetch(monkeypatch):
+    """Whether a fetch overlaps must not depend on the machine running the tests."""
+    monkeypatch.setenv("JOBHUNTER_PARALLEL", "off")

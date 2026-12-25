@@ -492,6 +492,13 @@ a fetch is a background job that the agent follows.
   while a fetch runs; a status saying `running` without it means `interrupted`),
   `fetch_history.json` (timings) and `fetch.log` (output of the last background
   fetch).
+- Scoring overlaps the scrape when `webapp/resources.py` finds room (cores and
+  `MemAvailable`, asked before every batch). `scrape()` then runs in a thread
+  that only reads the scraper's output; the main thread keeps the database and
+  the signals, and scores once 25 listings are waiting. A last pass after the
+  scrape scores the rest, so a listing read while it was being written is scored
+  again (its `job_hash` changed). The web front page starts the same fetch
+  (`POST /fetch`).
 - Stages are `starting`, `scraping`, `embedding` and `done`. Progress comes from
   the scraper's `sites: [...]` and per-site lines, and from the matcher's
   `embedded i/n` lines.

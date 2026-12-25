@@ -46,6 +46,7 @@ as a subprocess. See `docs/DESIGN_DOC.md` for the full architecture.
 ./start.sh --check    # full check only, changes nothing (exit 1 if a required item fails)
 ./start.sh --rematch  # also rematch every registered resume (resumes from the embedding cache)
 ./start.sh --scrape   # also scrape all sites in the background
+./restart.sh          # restart both servers, e.g. after an update
 ./start.sh --status | --stop   # --stop ends both servers, not a running fetch
 ```
 
@@ -71,6 +72,9 @@ Then, in the browser:
    background (via `resume-matcher`'s venv) — reload the page after it
    finishes (only new or changed postings are scored; a cold run over ~1000 takes hours on a phone CPU,
    seconds if the embedding cache is warm) to see the scored match list.
+
+**Run scrape and scoring** on the front page starts a full fetch (see below) and
+shows its progress; **Cancel run** stops it.
 
 ## Shortlist: run a search, then decide
 
@@ -110,6 +114,11 @@ requests" is left alone for a while, in fetches too.
 Scores are recomputed when the resume or a posting changes. A verdict is shown
 only while both are unchanged. `--resume <id>` is needed when there are several
 resumes. Only one `fetch` runs at a time.
+
+A fetch scores listings while the scraper is still running when the machine has
+room: at least 4 CPU cores and 3 GB of free memory, checked before every batch
+of 25. Otherwise scoring follows the scrape. `JOBHUNTER_PARALLEL=off` always
+does the latter; `JOBHUNTER_PARALLEL_MIN_GB` changes the memory needed.
 
 ### Several resumes, and tips
 

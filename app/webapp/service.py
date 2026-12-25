@@ -21,12 +21,13 @@ from urllib.parse import quote
 import jobstore
 from jobstore import files
 
-from webapp import db, jobs, matcher, travel
+from webapp import db, jobs, matcher, resources, travel
 from webapp.redact import redact
 
 INSTANCE = Path(__file__).resolve().parents[1] / "instance"
 SCRAPER_DIR = Path(__file__).resolve().parents[2] / "scraper"
 BATCH = 25  # scores are saved, and can be read, after each batch
+POLL = 30  # seconds between looks for new listings while the scraper runs
 NEW_FOR = timedelta(days=2)  # how long a listing is marked new
 VERDICTS = ("strong", "possible", "no")
 TOP_PER_RESUME = 10  # on the index across resumes, unless the resume says otherwise
@@ -228,43 +229,71 @@ def add_resume(conn, resumes_dir: str, name: str, content: str | None = None,
     return db.create_resume(conn, resumes_dir, name, content, person_name)
 
 
-def score_unranked(conn, resume, progress=lambda message: None,
-                   on_embedded=lambda done, total: None) -> int:
-    """Embedding-score the live listings that have no current score for this
-    resume. Returns how many were scored."""
+def _unscored(conn, resume, digest: str) -> dict:
+    """{job file: (resume hash, job hash)} of the live listings without a
+    current score. Call it while holding the scoring lock."""
+    scored = {
+        m["job_file"]: (m["resume_hash"], m["job_hash"])
+        for m in db.get_matches(conn, resume["id"])
+    }
+    state_of = jobs.stale_checker()
+    todo = {}
+    for job_file in job_files():
+        current = (digest, job_hash(job_file))
+        if state_of(job_file)[0] == "live" and scored.get(job_file) != current:
+            todo[job_file] = current
+    return todo
+
+
+@contextlib.contextmanager
+def _scoring():
     with _lock("scoring"):
         if jobstore.is_remote():
             files.prefetch("jobs")
         try:
-            digest = resume_hash(resume)
-            scored = {
-                m["job_file"]: (m["resume_hash"], m["job_hash"])
-                for m in db.get_matches(conn, resume["id"])
-            }
-            state_of = jobs.stale_checker()
-            todo = {}
-            for job_file in job_files():
-                current = (digest, job_hash(job_file))
-                if state_of(job_file)[0] == "live" and scored.get(job_file) != current:
-                    todo[job_file] = current
-            names = list(todo)
-            # Mixed order: early results cover every site, and the rate seen so
-            # far (cached listings are instant) predicts the rest.
-            random.Random(0).shuffle(names)
-            on_embedded(0, len(names))
-            for start in range(0, len(names), BATCH):
-                batch = names[start:start + BATCH]
-                progress(f"scoring {start + 1}-{start + len(batch)} of {len(names)}")
-                results = matcher.run_embed_match(
-                    resume["file_path"], job_files=batch,
-                    on_progress=lambda i, n: on_embedded(start + i, len(names)),
-                )
-                for result in results:
-                    _store_score(conn, resume["id"], result, todo, digest)
-            return len(names)
+            yield
         finally:
             if jobstore.is_remote():
                 files.forget()
+
+
+def unscored_count(conn, resume) -> int:
+    with _scoring():
+        return len(_unscored(conn, resume, resume_hash(resume)))
+
+
+def score_unranked(conn, resume, progress=lambda message: None,
+                   on_embedded=lambda done, total: None,
+                   proceed=lambda: True, env: dict | None = None) -> int:
+    """Embedding-score the live listings that have no current score for this
+    resume, until proceed() says no before a batch. Returns how many were scored."""
+    with _scoring():
+        digest = resume_hash(resume)
+        todo = _unscored(conn, resume, digest)
+        names = list(todo)
+        # Mixed order: early results cover every site, and the rate seen so
+        # far (cached listings are instant) predicts the rest.
+        random.Random(0).shuffle(names)
+        on_embedded(0, len(names))
+        done = 0
+        for start in range(0, len(names), BATCH):
+            if not proceed():
+                break
+            # The scraper may be at work: a listing can be gone by now.
+            batch = [n for n in names[start:start + BATCH] if job_hash(n) is not None]
+            if not batch:
+                continue
+            progress(f"scoring {start + 1}-{start + len(batch)} of {len(names)}")
+            results = matcher.run_embed_match(
+                resume["file_path"], job_files=batch,
+                on_progress=lambda i, n: on_embedded(start + i, len(names)),
+                **({"env": env} if env else {}),
+            )
+            for result in results:
+                with contextlib.suppress(FileNotFoundError):  # gone meanwhile
+                    _store_score(conn, resume["id"], result, todo, digest)
+            done += len(batch)
+        return done
 
 
 def _store_score(conn, resume_id, result, todo, digest) -> None:
@@ -487,7 +516,8 @@ def _cancellable():
 
 
 def scrape(sites: list[str], refresh: bool = False, on_site=lambda site, counters: None,
-           on_plan=lambda sites: None, command_name: str = "scrape") -> bool:
+           on_plan=lambda sites: None, command_name: str = "scrape",
+           on_start=lambda process: None) -> bool:
     """Run the scraper; its output goes to stderr. False if a site failed."""
     uv = shutil.which("uv") or os.path.expanduser("~/.local/bin/uv")
     command = [uv, "run", "python", "-m", "job_scraper", command_name]
@@ -499,6 +529,7 @@ def scrape(sites: list[str], refresh: bool = False, on_site=lambda site, counter
     with subprocess.Popen(command, cwd=SCRAPER_DIR, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, text=True) as process:
         try:
+            on_start(process)
             for line in process.stdout:
                 print(line, end="", file=sys.stderr, flush=True)
                 # "sites: [planned]" first, then "<site>: {counters}" as each ends
@@ -512,6 +543,41 @@ def scrape(sites: list[str], refresh: bool = False, on_site=lambda site, counter
             process.terminate()  # uv passes this on to the scraper
             raise
     return process.returncode == 0
+
+
+class _Scraping(threading.Thread):
+    """scrape() beside the main thread, which keeps the database and the signals."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(daemon=True)
+        self._call = args, kwargs
+        self._process, self._stopped, self._guard = None, False, threading.Lock()
+        self._clean, self._error = False, None
+
+    def _hand_over(self, process):
+        with self._guard:
+            self._process = process
+            if self._stopped:  # cancelled before the scraper was up
+                process.terminate()
+
+    def run(self):
+        try:
+            self._clean = scrape(*self._call[0], on_start=self._hand_over, **self._call[1])
+        except BaseException as exc:
+            self._error = exc
+
+    def stop(self):
+        with self._guard:
+            self._stopped = True
+            if self._process is not None:
+                self._process.terminate()
+        self.join(30)
+
+    def result(self) -> bool:
+        self.join()
+        if self._error:
+            raise self._error
+        return self._clean
 
 
 def _now() -> str:
@@ -562,6 +628,9 @@ def _estimate(status: dict) -> dict:
                     else "scraping only; scoring follows and is estimated once it starts")
             if unknown:
                 note = f"at least: {unknown} site(s) never timed here. " + note
+            if status.get("parallel"):
+                note = note.replace("scraping only; scoring follows and is estimated once it starts",
+                                    "scraping only; scoring runs alongside")
         else:
             note = "no estimate: these sites have not been timed on this machine"
     elif status.get("stage") == "embedding" and status.get("embedding"):
@@ -607,7 +676,11 @@ def fetch_status() -> dict:
         with open(INSTANCE / "fetch.lock", "a") as handle:
             try:
                 fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                status["state"] = "interrupted"  # nothing holds the lock
+                # Nothing holds the lock. It may have ended since the read above:
+                # only a status that still says running was cut off.
+                status = json.loads((INSTANCE / "fetch.json").read_text())
+                if status["state"] == "running":
+                    status["state"] = "interrupted"
             except BlockingIOError:
                 pass
     if status["state"] == "running" and "started_at" in status:
@@ -635,18 +708,30 @@ def fetch(conn=None, sites: list[str] | None = None, refresh: bool = False,
         timings = "check_site_seconds" if check_only else "site_seconds"
         _write_status(status)  # before the database, which can be slow to open
         history = _history()
+        guard = threading.RLock()  # the scraper's thread reports too
+        overlap = False
+
+        def write():
+            with guard:
+                _write_status(status)
 
         def stage(name, message):
-            if status["stage"] != name:
-                status.update(stage=name, stage_started_at=_now())
-            _write_status(status)
+            with guard:
+                if status["stage"] != name:
+                    status.update(stage=name, stage_started_at=_now())
+                write()
             progress(message)
 
         def planned(site_ids):
-            status.update(sites_planned=site_ids, site_started_at=_now())
-            _write_status(status)
+            with guard:
+                status.update(sites_planned=site_ids, site_started_at=_now())
+                write()
 
         def site_done(site, counters):
+            with guard:
+                record(site, counters)
+
+        def record(site, counters):
             status["sites"][site] = {
                 k: counters[k] for k in (
                     "seen", "known", "written", "error", "rechecked", "expired",
@@ -660,7 +745,63 @@ def fetch(conn=None, sites: list[str] | None = None, refresh: bool = False,
                         _since(status["site_started_at"]), 1)
                     _write_json("fetch_history.json", history)
                 status["site_started_at"] = _now()
-            _write_status(status)
+            write()
+
+        def score(resume, number, resumes, **limits):
+            def embedded(done, total):
+                with guard:
+                    status["embedding"] = {
+                        "resume_id": resume["id"], "resume": number,
+                        "resumes": len(resumes), "done": done, "total": total,
+                    }
+                    if overlap:  # the stage stays "scraping"
+                        write()
+                        return
+                    if total and done == 0:
+                        status["stage_started_at"] = _now()
+                    stage("embedding", f"resume {number}/{len(resumes)}: {done}/{total} scored")
+                    if done == total and total >= 20:
+                        history["seconds_per_listing"] = round(
+                            _since(status["stage_started_at"]) / total, 2)
+                        _write_json("fetch_history.json", history)
+
+            count = score_unranked(conn, resume, progress, embedded, **limits)
+            status["scored"][resume["id"]] = status["scored"].get(resume["id"], 0) + count
+
+        def scrape_and_score(resumes):
+            """Scrape in a thread; score full batches meanwhile, when there is room."""
+            scraping = _Scraping(sites or ["all"], refresh, on_site=site_done, on_plan=planned)
+
+            def room():
+                ok, why = resources.fits()
+                with guard:
+                    if status.get("parallel") != ok:
+                        progress("scoring alongside the scrape" if ok
+                                 else f"not scoring alongside the scrape: {why}")
+                    status.update(parallel=ok, parallel_note=why)
+                    write()
+                return ok
+
+            def proceed():
+                return scraping.is_alive() and room()
+
+            scraping.start()
+            try:
+                while scraping.is_alive():
+                    if room():
+                        for number, resume in enumerate(resumes, 1):
+                            try:
+                                # A batch loads the model: wait for a full one.
+                                if proceed() and unscored_count(conn, resume) >= BATCH:
+                                    score(resume, number, resumes, proceed=proceed,
+                                          env=resources.matcher_env())
+                            except Exception as exc:  # the last pass tries again
+                                progress(f"scoring alongside failed: {type(exc).__name__}: {exc}")
+                    scraping.join(POLL)
+                return scraping.result()
+            except BaseException:
+                scraping.stop()
+                raise
 
         try:
             if check_only:
@@ -680,26 +821,22 @@ def fetch(conn=None, sites: list[str] | None = None, refresh: bool = False,
                 conn, _ = open_database()
             if not skip_scrape:
                 stage("scraping", "scraping")
-                status["scrape_ok"] = scrape(sites or ["all"], refresh,
-                                             on_site=site_done, on_plan=planned)
+                early = db.list_resumes(conn)
+                if early and resources.fits()[0]:
+                    overlap = True
+                    status["scrape_ok"] = scrape_and_score(early)
+                    overlap = False
+                else:
+                    if early:
+                        status.update(parallel=False, parallel_note=resources.fits()[1])
+                        write()
+                    status["scrape_ok"] = scrape(sites or ["all"], refresh,
+                                                 on_site=site_done, on_plan=planned)
+                status.update(parallel=False, parallel_note="")
             resumes = db.list_resumes(conn)
             for number, resume in enumerate(resumes, 1):
-                def embedded(done, total, number=number, resume=resume):
-                    status["embedding"] = {
-                        "resume_id": resume["id"], "resume": number,
-                        "resumes": len(resumes), "done": done, "total": total,
-                    }
-                    if total and done == 0:
-                        status["stage_started_at"] = _now()
-                    stage("embedding", f"resume {number}/{len(resumes)}: {done}/{total} scored")
-                    if done == total and total >= 20:
-                        history["seconds_per_listing"] = round(
-                            _since(status["stage_started_at"]) / total, 2)
-                        _write_json("fetch_history.json", history)
-
                 try:
-                    status["scored"][resume["id"]] = score_unranked(
-                        conn, resume, progress, embedded)
+                    score(resume, number, resumes)
                 except Exception as exc:  # the other resumes still get scored
                     status["errors"][resume["id"]] = f"{type(exc).__name__}: {exc}"
             status.update(state="finished", stage="done")
