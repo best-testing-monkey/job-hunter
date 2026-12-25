@@ -46,7 +46,7 @@ as a subprocess. See `docs/DESIGN_DOC.md` for the full architecture.
 ./start.sh --check    # full check only, changes nothing (exit 1 if a required item fails)
 ./start.sh --rematch  # also rematch every registered resume (resumes from the embedding cache)
 ./start.sh --scrape   # also scrape all sites in the background
-./restart.sh          # restart both servers, e.g. after an update
+./restart.sh          # stop everything (also a running fetch or scrape), start the servers again
 ./start.sh --status | --stop   # --stop ends both servers, not a running fetch
 ```
 
