@@ -45,10 +45,10 @@ def resume_list():
             m for m in db.get_matches(conn, resume["id"])
             if state_of(m["job_file"])[0] == "live"
         ]
-        rows, _, _ = travel.apply_travel(resume, live, travel_filter)
+        rows, _ = travel.rank(resume, live, travel_filter)
         resume_match_data[resume["id"]] = [
-            {"score": m["score"], "status": m["status"], "job_posted": m["job_posted"]}
-            for m, _info in rows
+            {"score": info["rank_score"], "status": m["status"], "job_posted": m["job_posted"]}
+            for m, info in rows
         ]
     return render_template("resumes.html", resumes=resumes, resume_match_data=resume_match_data,
                            fetch_error=request.args.get("fetch_error"))
@@ -142,13 +142,13 @@ def _render_detail(conn, resume, travel_filter, status=200, **extra):
             stale_matches.append({"match": m, "since": since.isoformat()})
         elif state == "expired":
             expired_matches.append({"match": m, "since": since.isoformat()})
-    live_rows, hidden_count, travel_warning = travel.apply_travel(resume, live_matches, travel_filter)
-    stale_rows, _, _ = travel.apply_travel(resume, [s["match"] for s in stale_matches], False)
+    live_rows, travel_warning = travel.rank(resume, live_matches, travel_filter)
+    since = {s["match"]["id"]: s["since"] for s in stale_matches}
+    stale_rows, _ = travel.rank(resume, [s["match"] for s in stale_matches], travel_filter)
     stale_matches = [
-        {"match": m, "since": s["since"], "travel": info}
-        for s, (m, info) in zip(stale_matches, stale_rows)
+        {"match": m, "since": since[m["id"]], "travel": info} for m, info in stale_rows
     ]
-    travel_active = bool(resume["home_city"]) and resume["max_travel_minutes"] is not None
+    wanted = travel.settings(resume)
     return render_template(
         "resume_detail.html",
         resume=resume,
@@ -156,10 +156,11 @@ def _render_detail(conn, resume, travel_filter, status=200, **extra):
         stale_matches=stale_matches,
         expired_matches=expired_matches,
         show_expired=request.args.get("expired") == "1",
-        hidden_count=hidden_count,
+        wanted=wanted,
+        lowered=sum(info["location_fit"] in (travel.UNKNOWN, travel.MISFIT) for _, info in live_rows),
         travel_warning=travel_warning,
         travel_filter=travel_filter,
-        travel_active=travel_active,
+        travel_active=travel.is_set(wanted),
         **extra,
     ), status
 
@@ -191,26 +192,33 @@ def save_travel_settings(resume_id):
     resume = db.get_resume(conn, resume_id)
     if resume is None:
         abort(404)
-    home = request.form.get("home_city", "").strip()
-    max_raw = request.form.get("max_travel_minutes", "").strip()
-    mode = request.form.get("travel_mode", "car")
+    form = request.form
+    settings = {
+        "home_city": form.get("home_city", "").strip(),
+        "max_travel_minutes": form.get("max_travel_minutes", "").strip(),
+        "travel_mode": form.get("travel_mode", "car"),
+        "netherlands_or_remote": "yes" if "nl_or_remote" in form else "no",
+    }
+    # A hidden "no" precedes the box, so an unticked one is told from an absent one.
+    if "accepts_remote" in form:
+        settings["accepts_remote"] = form.getlist("accepts_remote")[-1]
+    for name in ("tz_min", "tz_max"):
+        if name in form:
+            settings[name] = form[name].strip()
     error = None
-    max_min = None
-    if mode not in ("car", "transit"):
-        error = "Travel mode must be car or transit."
-    elif bool(home) != bool(max_raw):
+    if bool(settings["home_city"]) != bool(settings["max_travel_minutes"]) \
+            and settings["max_travel_minutes"] != "0":
         error = "Set both home city and max travel time, or leave both blank to disable."
-    elif home:
-        if not max_raw.isdigit() or not (1 <= int(max_raw) <= 1440):
-            error = "Max travel time must be a whole number of minutes between 1 and 1440."
-        elif travel.geo.resolve_location(home) is None:
-            error = f"Unknown city '{home}'."
-        else:
-            max_min = int(max_raw)
+    else:
+        try:
+            service.set_location(conn, resume_id, **settings)
+        except service.ServiceError as exc:
+            error = str(exc)
     if error:
         return _render_detail(conn, resume, True, status=400, travel_error=error,
-                              form_home=home, form_max=max_raw, form_mode=mode)
-    db.set_travel_settings(conn, resume_id, home or None, max_min, mode)
+                              form_home=settings["home_city"],
+                              form_max=settings["max_travel_minutes"],
+                              form_mode=settings["travel_mode"])
     return redirect(url_for("main.resume_detail", resume_id=resume_id))
 
 

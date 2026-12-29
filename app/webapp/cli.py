@@ -54,6 +54,14 @@ def parser() -> argparse.ArgumentParser:
         action.add_argument("--phone")
         action.add_argument("--notes")
         action.add_argument("--top", type=int, help="matches listed for this resume")
+        # Location: "" clears a value.
+        action.add_argument("--home-city")
+        action.add_argument("--max-travel-minutes", help="to the office; 0 = fully remote only")
+        action.add_argument("--travel-mode", help="car or transit")
+        action.add_argument("--accepts-remote", help="yes or no")
+        action.add_argument("--tz-min", help="earliest UTC offset for remote work, e.g. -1")
+        action.add_argument("--tz-max", help="latest UTC offset for remote work, e.g. +3")
+        action.add_argument("--netherlands-or-remote", help="office work only in NL: yes or no")
     actions.add_parser("list")
 
     fetch = commands.add_parser("fetch", help="scrape, then score new listings")
@@ -106,21 +114,25 @@ def run(args, conn, resumes_dir):
                    "top_n": args.top}
         if error := service.check_details(details):
             raise service.ServiceError(error)
+        location = {name: getattr(args, name) for name in service.LOCATION_SETTINGS
+                    if getattr(args, name) is not None}
         if args.action == "add":
             resume_id = service.add_resume(
                 conn, resumes_dir, args.name, path=str(Path(args.file).resolve()),
-                person_name=args.person_name)
+                person_name=args.person_name, location=location)
             db.set_resume_details(conn, resume_id, **details)
             return {"id": resume_id}
         content = Path(args.file).read_text() if args.file else None
         if content is not None and not content.strip():
             raise service.ServiceError(f"{args.file} is empty")
         resume = service.get_resume(conn, args.resume)
+        service.location_values(resume, **location)  # fail before changing anything
         db.update_resume(
             conn, resume["id"], args.name or resume["name"],
             content if content is not None else resume["content"], args.person_name,
         )
         db.set_resume_details(conn, resume["id"], **details)
+        service.set_location(conn, resume["id"], **location)
         return {"id": resume["id"]}
     if args.command in ("shortlist", "pending"):
         return service.listing(conn, args.resume, args.top, args.command == "pending")

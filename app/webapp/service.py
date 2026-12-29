@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import jobstore
+from jobstore import places
 from jobstore import files
 
 from webapp import db, jobs, matcher, resources, travel
@@ -125,6 +126,90 @@ def list_size(resume, resumes: int) -> int:
     return resume["top_n"] or (TOP_PER_RESUME if resumes > 1 else 50)
 
 
+def _location_settings(resume) -> dict | None:
+    """A resume's location settings, None if the user has given none."""
+    wanted = travel.settings(resume)
+    return wanted if wanted["home_city"] or travel.is_set(wanted) else None
+
+
+def _offset(value, name: str) -> float:
+    """"+1", "-5.5", "UTC+2" or "CET" as hours from UTC."""
+    text = str(value).strip()
+    try:
+        hours = float(text)
+    except ValueError:
+        ranges = places.parse_ranges(text.upper()) or places.stated_ranges(text.upper())[0]
+        if len(ranges) != 1 or ranges[0][0] != ranges[0][1]:
+            raise ServiceError(f"{name} must be a UTC offset such as +1 or CET") from None
+        hours = ranges[0][0]
+    if not -12 <= hours <= 14:
+        raise ServiceError(f"{name} must be between -12 and +14")
+    return hours
+
+
+def _yes_no(value, name: str) -> int:
+    text = str(value).strip().lower()
+    if text in ("yes", "true", "1", "on"):
+        return 1
+    if text in ("no", "false", "0", "off"):
+        return 0
+    raise ServiceError(f"{name} must be yes or no")
+
+
+LOCATION_SETTINGS = (
+    "home_city", "max_travel_minutes", "travel_mode", "accepts_remote", "tz_min", "tz_max",
+    "netherlands_or_remote",
+)
+
+
+def location_values(resume, home_city=None, max_travel_minutes=None, travel_mode=None,
+                    accepts_remote=None, tz_min=None, tz_max=None,
+                    netherlands_or_remote=None) -> dict:
+    """The columns to write for these settings. None leaves one as it is and ""
+    clears it. resume is the current row, or None for a new resume."""
+    values = {}
+    if home_city is not None:
+        values["home_city"] = str(home_city).strip() or None
+        if values["home_city"] and not travel.resolves(values["home_city"]):
+            raise ServiceError(f"Unknown city '{values['home_city']}'.")
+    if max_travel_minutes is not None:
+        text = str(max_travel_minutes).strip()
+        if text and not (text.isdigit() and int(text) <= 1440):
+            raise ServiceError("Max travel time must be a whole number of minutes "
+                               "from 0 (fully remote only) to 1440.")
+        values["max_travel_minutes"] = int(text) if text else None
+    if travel_mode is not None:
+        values["travel_mode"] = str(travel_mode).strip() or "car"
+        if values["travel_mode"] not in ("car", "transit"):
+            raise ServiceError("Travel mode must be car or transit.")
+    if accepts_remote is not None:
+        values["accepts_remote"] = (
+            _yes_no(accepts_remote, "accepts_remote") if str(accepts_remote) else 1)
+    for column, value in (("tz_min", tz_min), ("tz_max", tz_max)):
+        if value is not None:
+            values[column] = _offset(value, column) if str(value).strip() else None
+    if netherlands_or_remote is not None:
+        values["nl_or_remote"] = (
+            _yes_no(netherlands_or_remote, "netherlands_or_remote")
+            if str(netherlands_or_remote) else 0)
+
+    after = {**(dict(resume) if resume is not None else {}), **values}
+    limit = after.get("max_travel_minutes")
+    if {"home_city", "max_travel_minutes"} & values.keys() and limit and not after.get("home_city"):
+        raise ServiceError("Set both home city and max travel time, or leave both blank to disable.")
+    low, high = after.get("tz_min"), after.get("tz_max")
+    if low is not None and high is not None and low > high:
+        raise ServiceError("tz_min cannot be later than tz_max")
+    return values
+
+
+def set_location(conn, resume_id: int, **settings) -> dict | None:
+    """Change a resume's location settings and return them. Ranking follows at once."""
+    resume = get_resume(conn, resume_id)
+    db.set_location_settings(conn, resume_id, location_values(resume, **settings))
+    return _location_settings(get_resume(conn, resume_id))
+
+
 def list_resumes(conn) -> list[dict]:
     """Id, label and counts; never contact details."""
     resumes = db.list_resumes(conn)
@@ -136,6 +221,7 @@ def list_resumes(conn) -> list[dict]:
             "id": resume["id"],
             "label": label_for(resume),
             "name_filtered": bool(resume["person_name"]),
+            "location_settings": _location_settings(resume),
             "listed": len(rows),
             "new": sum(r["new"] for r in rows),
             "not_judged": sum(r["verdict"] is None for r in rows),
@@ -184,6 +270,7 @@ def expired(conn, resume_id: int | None = None) -> list[dict]:
                 "label": "expired", "expired_on": on.isoformat(), "expired_reason": reason,
                 "title": match["title"], "site": match["site"], "url": match["source_url"],
                 "score": round(match["score"], 4), "status": match["status"],
+                **_location_fields(match, _ranked(resume, match)),
                 "verdict": match["verdict"], "reason": match["verdict_reason"],
             })
     return result
@@ -208,7 +295,8 @@ def check_details(details: dict) -> str | None:
 
 
 def add_resume(conn, resumes_dir: str, name: str, content: str | None = None,
-               path: str | None = None, person_name: str | None = None) -> int:
+               path: str | None = None, person_name: str | None = None,
+               location: dict | None = None) -> int:
     """Register a resume from its text or from a markdown/text file."""
     if bool(content) == bool(path):
         raise ServiceError("give either the resume text or a path to it")
@@ -226,7 +314,10 @@ def add_resume(conn, resumes_dir: str, name: str, content: str | None = None,
     for resume in db.list_resumes(conn):
         if resume["content"] == content:
             raise ServiceError(f"this resume is already registered as {resume['id']}")
-    return db.create_resume(conn, resumes_dir, name, content, person_name)
+    values = location_values(None, **(location or {}))  # before anything is stored
+    resume_id = db.create_resume(conn, resumes_dir, name, content, person_name)
+    db.set_location_settings(conn, resume_id, values)
+    return resume_id
 
 
 def _unscored(conn, resume, digest: str) -> dict:
@@ -306,6 +397,9 @@ def _store_score(conn, resume_id, result, todo, digest) -> None:
         title=info.get("title"),
         site=jobs.site_name_for(job_file),
         location=info.get("location"),
+        city=info.get("city"),
+        country=info.get("country"),
+        timezone=info.get("timezone"),
         workplace=info.get("workplace"),
         source_url=info.get("source"),
         score=result["score"],
@@ -324,9 +418,25 @@ def verdict_is_current(match, digest: str) -> bool:
     )
 
 
+def _location_fields(match, info: dict) -> dict:
+    """What every listing handed out says about its location; None is unknown."""
+    return {
+        "location": match["location"],
+        **{key: info[key] for key in (
+            "city", "country", "timezone", "remote", "travel", "location_fit",
+            "location_reason")},
+        "rank_score": round(info["rank_score"], 4),
+    }
+
+
+def _ranked(resume, match) -> dict:
+    return travel.rank(resume, [match])[0][0][1]
+
+
 def shortlist(conn, resume, top: int = 50, travel_filter: bool = True,
               with_file: bool = False) -> list[dict]:
-    """The best `top` live, undecided matches within the travel limit."""
+    """The best `top` live, undecided matches by rank_score: the match score minus
+    the penalty for not fitting the resume's location settings."""
     state_of = jobs.stale_checker()
     existing = set(job_files())
     live = [
@@ -334,7 +444,7 @@ def shortlist(conn, resume, top: int = 50, travel_filter: bool = True,
         if m["status"] == "New" and m["job_file"] in existing
         and state_of(m["job_file"])[0] == "live"
     ]
-    rows, _, _ = travel.apply_travel(resume, live, travel_filter)
+    rows, _ = travel.rank(resume, live, travel_filter)
     digest = resume_hash(resume)
     new_since = (datetime.now(timezone.utc) - NEW_FOR).isoformat()
     result = []
@@ -345,8 +455,7 @@ def shortlist(conn, resume, top: int = 50, travel_filter: bool = True,
             "score": round(match["score"], 4),
             "title": match["title"],
             "site": match["site"],
-            "location": match["location"],
-            "travel": info["label"] if info else None,
+            **_location_fields(match, info),
             "url": match["source_url"],
             "new": (match["first_scored_at"] or "") > new_since,
             "verdict": match["verdict"] if current else None,
@@ -386,7 +495,9 @@ def tip(conn, match_id: int, greet_by_name: bool = True) -> dict:
     first = (resume["person_name"] or "").split() if greet_by_name else []
     lines = [f"Hi {first[0]}," if first else "Hi,", "",
              "I saw this posting and thought of you.", "", match["title"]]
+    remote = travel.location_info(match)["remote"]
     for label, value in (("Client", info.get("client")), ("Location", match["location"]),
+                         ("Remote work", remote),
                          ("Link", info.get("source") or match["source_url"])):
         if value:
             lines.append(f"{label}: {value}")
@@ -404,9 +515,13 @@ def tip_draft(conn, match_id: int) -> dict:
     """A tip for an agent to show: no recipient and no name. The web page it
     links to adds both."""
     mail = tip(conn, match_id, greet_by_name=False)
+    match = _match(conn, match_id)
+    place = travel.location_info(match)
     return {
         "match_id": match_id,
-        "resume_id": _match(conn, match_id)["resume_id"],
+        "resume_id": match["resume_id"],
+        "location": match["location"],
+        **{key: place[key] for key in ("city", "country", "timezone", "remote")},
         "subject": mail["subject"],
         "message": mail["body"],
         "open_in_browser": f"{web_url()}/matches/{match_id}/tip",
@@ -453,6 +568,9 @@ def show(conn, match_id: int, include_resume: bool = True) -> dict:
         "match_id": match_id,
         "resume_id": resume["id"],
         "resume": redacted(resume, resume["content"]),
+        **({"location_requirement": travel.describe(resume)} if travel.describe(resume) else {}),
+        **_location_fields(match, _ranked(resume, match)),
+        "score": round(match["score"], 4),
         "posting": posting,
         "status": match["status"],
         "verdict": match["verdict"] if current else None,

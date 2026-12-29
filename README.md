@@ -96,8 +96,24 @@ shows its progress; **Cancel run** stops it.
 ```
 
 The shortlist is the best 50 live matches by embedding score that you have not
-dismissed or applied to, within the travel limit. In the web app, open a resume
+dismissed or applied to, ranked with location taken into account (below). In the web app, open a resume
 and click **Shortlist**; a match's page has **Dismiss** and **Applied**.
+
+**Location.** Each resume can say where its owner can work: home city, maximum
+travel minutes to the office (car or transit estimate; `0` = fully remote only),
+whether fully remote is fine, the UTC offsets accepted for remote work, and
+optionally office work in the Netherlands only. Set it on the resume's page, with
+the `resume_location` MCP tool, or:
+
+```bash
+./jh resume edit --resume 1 --home-city Almere --max-travel-minutes 45 --tz-min 0 --tz-max 2
+```
+
+Nothing is hidden for location. The order is the match score minus 0.15 for a
+posting that does not fit, and 0.075 when that cannot be told (set the first with
+`JOBHUNTER_LOCATION_PENALTY`). A change applies at once, without a fetch. Every
+listing shows city, country, timezone and remote work (no / partial / full) where
+known.
 
 A fetch with scraping also checks stored postings again (see the scraper's
 README). Expired ones leave every list, for every resume; `./jh expired`, the

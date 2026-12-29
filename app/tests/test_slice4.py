@@ -37,8 +37,8 @@ def world(tmp_path, monkeypatch):
     conn.close()
 
 
-def call(name, **arguments):
-    result = asyncio.run(mcp_server.server.call_tool(name, arguments))
+def call(tool, /, **arguments):
+    result = asyncio.run(mcp_server.server.call_tool(tool, arguments))
     return "".join(c.text for c in result.content)
 
 
@@ -113,3 +113,52 @@ def test_command_line(world, tmp_path):
 def test_a_label_that_is_only_the_name_becomes_the_id(world):
     db.update_resume(world, 1, "Sam Example", "Tester.", None)
     assert [r["label"] for r in service.list_resumes(world)] == ["Resume 1", "[name] CV"]
+
+
+FIELDS = {"location", "city", "country", "timezone", "remote", "travel", "location_fit",
+          "location_reason", "rank_score"}
+
+
+def test_mcp_tools_carry_location_and_rank(world):
+    assert json.loads(call("resume_location", resume_id=1))["location_settings"] is None
+    call("resume_location", resume_id=1, max_travel_minutes=0, tz_min="CET", tz_max="+2")
+    settings = json.loads(call("resume_location", resume_id=1))["location_settings"]
+    assert (settings["max_travel_minutes"], settings["tz_min"], settings["tz_max"]) == (0, 1.0, 2.0)
+
+    rows = service.listing(world, 1)
+    assert all(FIELDS <= row.keys() for row in rows)
+    assert rows[0]["country"] == "NL" and rows[0]["location_fit"] == "unknown"
+    assert rows[0]["rank_score"] == round(rows[0]["score"] - 0.075, 4)
+    assert "rank_score" not in service.listing(world, 2)[0] or \
+        service.listing(world, 2)[0]["location_fit"] is None
+
+    shown = service.show(world, 1)
+    assert FIELDS <= shown.keys() and "fully remote only" in shown["location_requirement"]
+    assert "location_requirement" not in service.show(world, 2)
+    draft = service.tip_draft(world, 1)
+    assert draft["city"] == "Utrecht" and draft["remote"] is None
+    assert {r["id"]: r["location_settings"] is None for r in service.list_resumes(world)} \
+        == {1: False, 2: True}
+
+    call("resume_location", resume_id=1, max_travel_minutes="", tz_min="", tz_max="")
+    assert service.listing(world, 1)[0]["location_fit"] is None
+
+
+def test_resume_add_takes_location_settings(world, tmp_path):
+    added = json.loads(call("resume_add", name="New", content="Another tester.",
+                            home_city="Almere", max_travel_minutes=45))
+    assert db.get_resume(world, added["id"])["max_travel_minutes"] == 45
+    before = len(db.list_resumes(world))
+    with pytest.raises(service.ServiceError, match="Unknown city"):
+        service.add_resume(world, str(tmp_path / "r"), "Bad", "Text.", location={"home_city": "Zzzzzz"})
+    assert len(db.list_resumes(world)) == before
+
+
+def test_scraped_location_fields_are_read(tmp_path):
+    from webapp import jobs
+
+    file = tmp_path / "pro_act-9-x.md"
+    file.write_text("# x\n\n- Location: Bergen\n- City: Bergen\n- Country: NO\n"
+                    "- Timezone: UTC+1\n- Workplace: Hybrid\n\n## Description\n\n- Country: XX\n")
+    info = jobs.parse_job_file(file)
+    assert (info["city"], info["country"], info["timezone"]) == ("Bergen", "NO", "UTC+1")

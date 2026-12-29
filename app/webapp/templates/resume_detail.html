@@ -1,4 +1,9 @@
 {% extends "base.html" %}
+{% macro badges(info) %}
+{%- if info.remote and info.travel != 'Remote' %} <span class="travel-badge">remote: {{ info.remote }}</span>{% endif %}
+{%- if info.travel %} <span class="travel-badge travel-{{ info.location_fit }}">{{ info.travel }}</span>{% endif %}
+{%- if info.timezone and info.remote == 'full' %} <span class="travel-badge">{{ info.timezone }}</span>{% endif %}
+{%- endmacro %}
 
 {% block content %}
 <main>
@@ -33,20 +38,33 @@
         <button type="submit">Delete</button>
     </form>
 
-    <h2>Travel limit</h2>
+    <h2>Location</h2>
     {% if travel_error %}<p class="error" role="alert">{{ travel_error }}</p>{% endif %}
     {% if travel_warning %}<p class="error" role="alert">{{ travel_warning }}</p>{% endif %}
     <form method="post" action="/resumes/{{ resume['id'] }}/travel" id="travel-form" style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem;">
         <label for="home_city">Home city</label>
         <input type="text" id="home_city" name="home_city" value="{{ form_home if form_home is defined else (resume['home_city'] or '') }}">
         <label for="max_travel_minutes">Max minutes</label>
-        <input type="number" id="max_travel_minutes" name="max_travel_minutes" min="1" max="1440" style="width: 6rem;" value="{{ form_max if form_max is defined else (resume['max_travel_minutes'] if resume['max_travel_minutes'] is not none else '') }}">
+        <input type="number" id="max_travel_minutes" name="max_travel_minutes" min="0" max="1440" title="0 = fully remote only" style="width: 6rem;" value="{{ form_max if form_max is defined else (resume['max_travel_minutes'] if resume['max_travel_minutes'] is not none else '') }}">
         {% set cur_mode = form_mode if form_mode is defined else (resume['travel_mode'] or 'car') %}
         <label for="travel_mode">Mode</label>
         <select id="travel_mode" name="travel_mode">
             <option value="car" {% if cur_mode == 'car' %}selected{% endif %}>Car</option>
             <option value="transit" {% if cur_mode == 'transit' %}selected{% endif %}>Transit</option>
         </select>
+        <label for="nl_or_remote">
+            <input type="checkbox" id="nl_or_remote" name="nl_or_remote" {% if resume['nl_or_remote'] %}checked{% endif %}>
+            Office work in the Netherlands only
+        </label>
+        <label for="accepts_remote">
+            <input type="hidden" name="accepts_remote" value="no">
+            <input type="checkbox" id="accepts_remote" name="accepts_remote" value="yes" {% if wanted.accepts_remote %}checked{% endif %}>
+            Fully remote is fine
+        </label>
+        <label for="tz_min">Remote timezones: UTC</label>
+        <input type="number" id="tz_min" name="tz_min" min="-12" max="14" step="0.5" style="width: 5rem;" value="{{ wanted.tz_min|round(1) if wanted.tz_min is not none else '' }}" placeholder="any">
+        <label for="tz_max">to</label>
+        <input type="number" id="tz_max" name="tz_max" min="-12" max="14" step="0.5" style="width: 5rem;" value="{{ wanted.tz_max|round(1) if wanted.tz_max is not none else '' }}" placeholder="any">
         <button type="submit">Save</button>
     </form>
 
@@ -55,10 +73,10 @@
     {% if travel_active %}
         <p id="travel-toggle" style="color: var(--text-secondary);">
             {% if travel_filter %}
-                {{ hidden_count }} job{{ '' if hidden_count == 1 else 's' }} hidden by travel limit
-                (<a href="?travel_filter=0">show all</a>)
+                {{ lowered }} job{{ '' if lowered == 1 else 's' }} ranked lower for location
+                (<a href="?travel_filter=0">rank without location</a>)
             {% else %}
-                Travel limit off (<a href="?travel_filter=1">apply limit</a>)
+                Ranked without location (<a href="?travel_filter=1">apply</a>)
             {% endif %}
         </p>
     {% endif %}
@@ -104,13 +122,13 @@
             </thead>
             <tbody>
                 {% for match, tinfo in live_matches %}
-                <tr data-score="{{ match['score'] }}">
-                    <td data-sort-value="{{ match['score'] }}">{{ "%.2f" % match['score'] }}</td>
+                <tr data-score="{{ tinfo.rank_score }}">
+                    <td data-sort-value="{{ tinfo.rank_score }}" title="match score {{ '%.2f' % match['score'] }}">{{ "%.2f" % tinfo.rank_score }}</td>
                     <td data-sort-value="{{ match['title'] }}">
                         <a href="/jobs/{{ match['id'] }}">{{ match['title'] }}</a>
                     </td>
                     <td data-sort-value="{{ match['site'] }}">{{ match['site'] }}</td>
-                    <td data-sort-value="{{ match['location'] or 'N/A' }}">{{ match['location'] or 'N/A' }}{% if tinfo %} <span class="travel-badge travel-{{ tinfo.status }}">{{ tinfo.label }}</span>{% endif %}</td>
+                    <td data-sort-value="{{ match['location'] or 'N/A' }}">{{ match['location'] or 'N/A' }}{{ badges(tinfo) }}</td>
                     <td>
                         <form method="post" action="/matches/{{ match['id'] }}/status" style="display: inline;">
                             <select name="status" onchange="this.form.submit()">
@@ -128,14 +146,14 @@
             <tbody class="stale-rows">
                 {% for item in stale_matches %}
                 {% set match = item['match'] %}
-                <tr class="stale-row" aria-disabled="true" data-score="{{ match['score'] }}">
-                    <td data-sort-value="{{ match['score'] }}">{{ "%.2f" % match['score'] }}</td>
+                <tr class="stale-row" aria-disabled="true" data-score="{{ item['travel'].rank_score }}">
+                    <td data-sort-value="{{ item['travel'].rank_score }}" title="match score {{ '%.2f' % match['score'] }}">{{ "%.2f" % item['travel'].rank_score }}</td>
                     <td data-sort-value="{{ match['title'] }}">
                         <span class="stale-title">{{ match['title'] }}</span>
                         <span class="stale-badge">stale since {{ item['since'] }}</span>
                     </td>
                     <td data-sort-value="{{ match['site'] }}">{{ match['site'] }}</td>
-                    <td data-sort-value="{{ match['location'] or 'N/A' }}">{{ match['location'] or 'N/A' }}{% if item['travel'] %} <span class="travel-badge travel-{{ item['travel'].status }}">{{ item['travel'].label }}</span>{% endif %}</td>
+                    <td data-sort-value="{{ match['location'] or 'N/A' }}">{{ match['location'] or 'N/A' }}{{ badges(item['travel']) }}</td>
                     <td><span class="stale-status">{{ match['status'] }}</span></td>
                 </tr>
                 {% endfor %}

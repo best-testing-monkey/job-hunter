@@ -43,12 +43,16 @@ def import_local(url: str, instance_dir: str | Path, log=print) -> None:
         if new_id is None:
             new_id = remote.execute(
                 "INSERT INTO resumes (name, file_path, created_at, content, home_city, "
-                "max_travel_minutes, travel_mode, person_name, email, phone, notes, top_n) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                "max_travel_minutes, travel_mode, person_name, email, phone, notes, top_n, "
+                "nl_or_remote, accepts_remote, tz_min, tz_max) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                 (row["name"], f"importing-{uuid.uuid4()}", row["created_at"], content,
                  row.get("home_city"), row.get("max_travel_minutes"),
                  row.get("travel_mode") or "car", row.get("person_name"),
-                 *(row.get(c) for c in (*db.CONTACT_COLUMNS, "top_n"))),
+                 *(row.get(c) for c in (*db.CONTACT_COLUMNS, "top_n")),
+                 row.get("nl_or_remote") or 0,
+                 1 if row.get("accepts_remote") is None else row["accepts_remote"],
+                 row.get("tz_min"), row.get("tz_max")),
             ).fetchone()[0]
             existing[(row["name"], content)] = new_id
         ref = f"db://resumes/{new_id}.md"

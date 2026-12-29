@@ -65,6 +65,13 @@ def read_expired(path: str | Path) -> tuple[date | None, str]:
 def parse_job_file(path: str | Path) -> dict:
     result = build_report.parse_job(jobstore.path(path))
     result["stale_since"] = read_stale_since(path)
+    result.update(city=None, country=None, timezone=None)
+    for line in jobstore.path(path).read_text().split("\n"):
+        if line.startswith("## "):
+            break
+        for field in ("City", "Country", "Timezone"):
+            if line.startswith(f"- {field}:"):
+                result[field.lower()] = line.partition(":")[2].strip() or None
     return result
 
 

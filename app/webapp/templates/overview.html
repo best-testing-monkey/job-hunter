@@ -21,14 +21,14 @@
             {% for row in rows %}
             <tr>
                 <td>{{ row.rank }}</td>
-                <td>{{ "%.2f" % row.score }}</td>
+                <td title="match score {{ '%.2f' % row.score }}">{{ "%.2f" % row.rank_score }}</td>
                 <td>
                     <a href="{{ url_for('main.job_detail', match_id=row.match_id) }}">{{ row.title }}</a>
                     {% if row.new %}<span class="new-badge">new</span>{% endif %}
                     <br><small>{{ row.site }}</small>
                     {% if row.also_for %}<br><small class="shared">also listed for {{ row.also_for|join(', ') }}</small>{% endif %}
                 </td>
-                <td>{{ row.location or 'N/A' }}{% if row.travel %} <small>({{ row.travel }})</small>{% endif %}</td>
+                <td>{{ row.location or 'N/A' }}{% if row.country %}, {{ row.country }}{% endif %}{% if row.remote and row.travel != 'Remote' %} <small>remote: {{ row.remote }}</small>{% endif %}{% if row.travel %} <small>({{ row.travel }})</small>{% endif %}</td>
                 <td>
                     {% if row.verdict %}<strong class="verdict-{{ row.verdict }}">{{ row.verdict }}</strong>
                         {% if row.reason %}<br><small>{{ row.reason }}</small>{% endif %}

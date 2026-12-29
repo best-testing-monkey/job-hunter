@@ -231,6 +231,11 @@ button:active {
   color: var(--text-secondary);
 }
 
+.travel-misfit {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
 .travel-unknown {
   border-style: dashed;
 }

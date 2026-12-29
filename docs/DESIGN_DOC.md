@@ -17,7 +17,7 @@ sections from "Visual design tokens" on describe the app now, except
 | `cli.py` | command line, run as `./jh` |
 | `mcp_server.py` | MCP server: stdio (`./jh mcp`) or HTTP on localhost (started by `start.sh`) |
 | `db.py` | schema, upgrades and queries |
-| `jobs.py`, `travel.py` | reading listings, travel limit |
+| `jobs.py`, `travel.py` | reading listings, location ranking |
 | `matcher.py` | runs `job_matcher.py` as a subprocess |
 | `redact.py` | removes contact details from resume text given to an agent |
 | `import_local.py`, `admin.py` | remote database import, `start.sh` helpers |
@@ -28,11 +28,12 @@ Local SQLite `app/matches.db`, or a remote database.
 
 - `resumes`: `id`, `name`, `file_path`, `created_at`, `content`,
   `rematch_running`, `rematch_host`, `home_city`, `max_travel_minutes`,
-  `travel_mode`, `person_name`, `email`, `phone`, `notes`, `top_n`.
+  `travel_mode`, `person_name`, `email`, `phone`, `notes`, `top_n`, `nl_or_remote`,
+  `accepts_remote`, `tz_min`, `tz_max` (UTC offsets for remote work).
 - `matches`, unique per resume and listing: `id`, `resume_id`, `job_file`,
   `title`, `site`, `location`, `workplace`, `source_url`, `score`,
   `computed_at`, `status`, `job_posted`, `resume_hash`, `job_hash`,
-  `first_scored_at`, `tipped_at`, and the verdict: `verdict`, `verdict_reason`,
+  `first_scored_at`, `tipped_at`, `city`, `country`, `timezone`, and the verdict: `verdict`, `verdict_reason`,
   `unmet`, `verdict_model`, `verdict_at`, `verdict_resume_hash`,
   `verdict_job_hash`.
 
@@ -47,6 +48,23 @@ Local SQLite `app/matches.db`, or a remote database.
 | `/shortlists` | shortlists of all resumes |
 | `/jobs/<match_id>` | one match, with verdict and buttons |
 | `/matches/<match_id>/tip` | send a tip |
+
+## Location ranking (`webapp/travel.py`)
+
+Listings are never hidden for location. `rank_score` is the match score minus a
+penalty (`misfit`) or half of it (`unknown`), applied before any top-N cut.
+
+| Listing | `location_fit` |
+|---|---|
+| Fully remote | fits, unless remote is not wanted or no timezone overlaps: misfit |
+| Office or hybrid, travel within the limit | fits |
+| Office or hybrid, beyond it, or limit 0 | misfit |
+| Office or hybrid, only a country that is not home or a neighbour | misfit |
+| Remote work unknown and not within the limit | unknown |
+
+A resume without settings gets no penalty. City, country and timezone come from
+`jobstore.places`; listings scraped before those fields existed are derived from
+their location text when ranked.
 
 ## Problem
 

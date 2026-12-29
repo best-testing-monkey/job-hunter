@@ -50,27 +50,33 @@ def _page(client, rid, q=""):
     return r.data.decode()
 
 
-def test_filter_excludes_far_keeps_remote_and_unknown(tmp_path):
+def _order(html):
+    titles = ("SpainJob", "NearJob", "RemoteJob", "MysteryJob")
+    return sorted(titles, key=lambda t: html.index(f">{t}</a>"))
+
+
+def test_misfits_rank_at_the_bottom_and_nothing_is_hidden(tmp_path):
     client, rid = _setup(tmp_path)
     html = _page(client, rid)
-    assert "SpainJob" not in html
-    assert "NearJob" in html and "RemoteJob" in html and "MysteryJob" in html
+    assert _order(html)[2:] == ["MysteryJob", "SpainJob"]  # half penalty, then full
     assert "Remote</span>" in html
-    assert "Unknown location" in html
+    assert "unknown location" in html
     assert " min</span>" in html
-    assert "1 job hidden by travel limit" in html
+    assert "2 jobs ranked lower for location" in html
 
 
-def test_toggle_off_shows_all(tmp_path):
+def test_toggle_off_ranks_by_score(tmp_path):
     client, rid = _setup(tmp_path)
     html = _page(client, rid, "?travel_filter=0")
-    assert "SpainJob" in html and "NearJob" in html
+    assert "Ranked without location" in html
+    assert 'data-score="0.75"' not in html and 'data-score="0.9"' in html
 
 
-def test_no_settings_no_filtering(tmp_path):
+def test_no_settings_no_penalty(tmp_path):
     client, rid = _setup(tmp_path, home=None)
     html = _page(client, rid)
-    assert "SpainJob" in html and "hidden by travel limit" not in html
+    assert "SpainJob" in html and "ranked lower" not in html
+    assert 'data-score="0.75"' not in html
 
 
 def test_unresolvable_home_city_warns_no_crash(tmp_path):
@@ -85,31 +91,38 @@ def test_save_settings_and_validation(tmp_path):
     url = f"/resumes/{rid}/travel"
     for bad in [
         {"home_city": "Almere", "max_travel_minutes": "abc", "travel_mode": "car"},
-        {"home_city": "Almere", "max_travel_minutes": "0", "travel_mode": "car"},
+        {"home_city": "", "max_travel_minutes": "30", "travel_mode": "car"},
         {"home_city": "Almere", "max_travel_minutes": "", "travel_mode": "car"},
         {"home_city": "Zzzzzz", "max_travel_minutes": "60", "travel_mode": "car"},
         {"home_city": "Almere", "max_travel_minutes": "60", "travel_mode": "plane"},
+        {"home_city": "", "max_travel_minutes": "", "tz_min": "3", "tz_max": "1"},
     ]:
         assert client.post(url, data=bad).status_code == 400
     r = client.post(url, data={"home_city": "Almere", "max_travel_minutes": "90", "travel_mode": "car"})
     assert r.status_code == 302
-    assert "SpainJob" not in _page(client, rid)
-    r = client.post(url, data={"home_city": "", "max_travel_minutes": "", "travel_mode": "car"})
+    assert _order(_page(client, rid))[-1] == "SpainJob"
+    # 0 is fully remote only, and needs no home city
+    r = client.post(url, data={"home_city": "", "max_travel_minutes": "0",
+                               "accepts_remote": "no", "tz_min": "0", "tz_max": "2"})
     assert r.status_code == 302
-    assert "SpainJob" in _page(client, rid)
+    html = _page(client, rid)
+    assert "not fully remote" in html and "fully remote not wanted" in html
+    r = client.post(url, data={"home_city": "", "max_travel_minutes": "", "travel_mode": "car",
+                               "accepts_remote": ["no", "yes"], "tz_min": "", "tz_max": ""})
+    assert r.status_code == 302
+    assert "ranked lower" not in _page(client, rid)
     assert client.post("/resumes/999/travel", data={}).status_code == 404
 
 
-def test_list_page_counts_match_detail(tmp_path):
+def test_list_page_counts_use_rank_score(tmp_path):
     import re, json
     client, rid = _setup(tmp_path)
-    def list_count(q=""):
+    def scores(q=""):
         html = client.get("/" + q).data.decode()
         data = json.loads(re.search(r'id="resume-match-data">(.*?)</script>', html, re.S).group(1))
-        return len(data[str(rid)])
-    detail_visible = _page(client, rid).count('href="/jobs/')
-    assert list_count() == detail_visible == 3
-    assert list_count("?travel_filter=0") == 4
+        return sorted(round(m["score"], 3) for m in data[str(rid)])
+    assert scores() == [0.75, 0.825, 0.9, 0.9]
+    assert scores("?travel_filter=0") == [0.9] * 4
 
 
 def test_failed_save_rerenders_matches_and_form(tmp_path):

@@ -11,7 +11,7 @@ _initialised: set[str] = set()
 MATCH_TEXT_COLUMNS = (
     "resume_hash", "job_hash", "verdict", "verdict_reason", "unmet",
     "verdict_model", "verdict_at", "verdict_resume_hash", "verdict_job_hash",
-    "first_scored_at", "tipped_at",
+    "first_scored_at", "tipped_at", "city", "country", "timezone",
 )
 # Optional details of a resume's owner: never sent to an agent. top_n is the
 # number of matches listed for this resume.
@@ -78,6 +78,11 @@ def init_db(conn: sqlite3.Connection) -> None:
         ("person_name", "person_name TEXT"),
         *((c, f"{c} TEXT") for c in CONTACT_COLUMNS),
         ("top_n", "top_n INTEGER"),
+        ("nl_or_remote", "nl_or_remote INTEGER DEFAULT 0"),
+        ("accepts_remote", "accepts_remote INTEGER DEFAULT 1"),
+        # UTC offsets accepted for fully remote work; NULL is any.
+        ("tz_min", "tz_min REAL"),
+        ("tz_max", "tz_max REAL"),
     ):
         if column not in existing:
             conn.execute(f"ALTER TABLE resumes ADD COLUMN {ddl}")
@@ -120,6 +125,21 @@ def set_travel_settings(
     conn.commit()
 
 
+LOCATION_COLUMNS = (
+    "home_city", "max_travel_minutes", "travel_mode", "accepts_remote", "tz_min", "tz_max",
+    "nl_or_remote",
+)
+
+
+def set_location_settings(conn, resume_id: int, values: dict) -> None:
+    """Set the given location columns; a None value clears one."""
+    for column, value in values.items():
+        if column not in LOCATION_COLUMNS:
+            raise ValueError(f"Unknown location setting: {column}")
+        conn.execute(f"UPDATE resumes SET {column} = ? WHERE id = ?", (value, resume_id))
+    conn.commit()
+
+
 def get_resume(conn: sqlite3.Connection, resume_id: int) -> sqlite3.Row | None:
     cursor = conn.execute("SELECT * FROM resumes WHERE id = ?", (resume_id,))
     return cursor.fetchone()
@@ -144,11 +164,14 @@ def upsert_match(
     job_posted: str | None = None,
     resume_hash: str | None = None,
     job_hash: str | None = None,
+    city: str | None = None,
+    country: str | None = None,
+    timezone: str | None = None,
 ) -> None:
     conn.execute(
         """
-        INSERT INTO matches (resume_id, job_file, title, site, location, workplace, source_url, score, computed_at, job_posted, resume_hash, job_hash, first_scored_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO matches (resume_id, job_file, title, site, location, workplace, source_url, score, computed_at, job_posted, resume_hash, job_hash, first_scored_at, city, country, timezone)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(resume_id, job_file) DO UPDATE SET
             title=excluded.title,
             site=excluded.site,
@@ -159,9 +182,12 @@ def upsert_match(
             computed_at=excluded.computed_at,
             job_posted=excluded.job_posted,
             resume_hash=excluded.resume_hash,
-            job_hash=excluded.job_hash
+            job_hash=excluded.job_hash,
+            city=excluded.city,
+            country=excluded.country,
+            timezone=excluded.timezone
         """,
-        (resume_id, job_file, title, site, location, workplace, source_url, score, computed_at, job_posted, resume_hash, job_hash, computed_at),
+        (resume_id, job_file, title, site, location, workplace, source_url, score, computed_at, job_posted, resume_hash, job_hash, computed_at, city, country, timezone),
     )
     conn.commit()
 

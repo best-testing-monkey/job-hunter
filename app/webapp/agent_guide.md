@@ -5,12 +5,31 @@
 1. `resume_list`. If it is empty, ask for the resume file and `resume_add` it by
    its **path**, so that you do not read its contact details. Do not open the
    file yourself. Ask which name to filter out. With several resumes, ask
-   whether to go through all of them or some.
+   whether to go through all of them or some. See "Location" below: set it up
+   when `location_settings` is null.
 2. `fetch_status`. Say when the last fetch finished and whether it had errors.
    - `running`: see "While a fetch runs".
    - Otherwise offer `fetch_start` if there has been none, it failed or was
      interrupted, or it is more than a day old. For a resume just added, offer to
      only score (`skip_scrape`). Start it only when the user agrees.
+
+## Location
+
+`location_settings` says where a resume's owner can work. After `resume_add`, or
+when it is null, ask: home city; maximum travel minutes to the office, one way (0
+means fully remote only); car or public transport; whether fully remote is fine;
+and which timezones for remote work. Save the answers with `resume_location` (or
+pass them to `resume_add`). Never guess them from the resume. What the user does
+not care about stays unset. A change re-ranks at once: no fetch needed.
+
+## Ranking
+
+Matches are ordered by `rank_score`, not `score`: the match score minus a penalty
+when `location_fit` is `misfit`, and half of it when `unknown`. Nothing is left
+out. Present matches in the order you get them; do not re-sort by `score`.
+`location_reason` says why, such as `75 min` or `outside accepted timezones`.
+`remote` is `no`, `partial` (hybrid) or `full`; `city`, `country`, `timezone` and
+`remote` are null when unknown. Unknown stays unknown: do not fill it in as fact.
 
 ## While a fetch runs
 
@@ -80,10 +99,18 @@ how attractive the posting sounds, and the match score.
 `reason`: one sentence naming the deciding point. `unmet`: the requirements not
 evidenced, short; empty for none.
 
+If `show` returns `location_requirement`, it is a must-have: a posting that does
+not meet it is `no`. A remote job limited to residents of another country does
+not meet it. The location fields are scraped or derived: if the posting's text
+says otherwise (hybrid where `remote` says `full`), the text wins and `reason`
+says so. If neither settles it, judge `possible` at best and name it in `unmet`.
+
 ## Present
 
-Per resume (its id and label): strong first, then possible; a few at a time, with
-title, location, reason and link. Give the number of `no` without listing them.
+Per resume (its id and label): strong first, then possible, each group in ranked
+order; a few at a time, with title, city and country, remote work (and timezone
+when fully remote), reason and link. Say why a match was ranked down
+(`location_reason`). Give the number of `no` without listing them.
 Then ask what to dismiss, what was applied to and what to send as a tip.
 
 End with a summary per resume from `resume_list`: new, strong, and decided
